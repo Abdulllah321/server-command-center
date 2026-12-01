@@ -68,12 +68,8 @@ impl fmt::Debug for CreateBackupOptions {
     }
 }
 
-fn sanitize_backup_error_with_secrets(
-    raw: &str,
-    sudo: &crate::ssh::sudo::ResolvedSudo,
-    extra_secrets: &[&str],
-) -> String {
-    let mut cleaned = sudo.sanitize_text(raw);
+fn redact_non_empty_secrets(raw: &str, extra_secrets: &[&str]) -> String {
+    let mut cleaned = raw.to_string();
     for secret in extra_secrets {
         let trimmed = secret.trim();
         if !trimmed.is_empty() {
@@ -81,6 +77,15 @@ fn sanitize_backup_error_with_secrets(
         }
     }
     crate::secrets::redact::redact_secrets(&cleaned).trim().to_string()
+}
+
+fn sanitize_backup_error_with_secrets(
+    raw: &str,
+    sudo: &crate::ssh::sudo::ResolvedSudo,
+    extra_secrets: &[&str],
+) -> String {
+    let cleaned = sudo.sanitize_text(raw);
+    redact_non_empty_secrets(&cleaned, extra_secrets)
 }
 
 fn sanitize_backup_error(raw: &str, sudo: &crate::ssh::sudo::ResolvedSudo, db_pass: Option<&str>) -> String {
@@ -3419,33 +3424,37 @@ pub async fn test_cloud_storage_connection(
         effective_json.zeroize();
         let mut creds = DropboxCreds::from_json(&v)?;
         let preamble = dropbox_token_bash_preamble(&creds);
-        let mut test_cmd = format!(
+        let mut inner_cmd = format!(
             r#"{preamble}
 dbx_resolve_token || exit 1
-printf 'header = "Authorization: Bearer %s"\n' "$DBX_LIVE_TOKEN" | curl -sS -K - -X POST https://api.dropboxapi.com/2/users/get_current_account \
-  --header "Content-Type: application/json"
+printf 'header = "Authorization: Bearer %s"\n' "$DBX_LIVE_TOKEN" | curl -sS -K - -X POST https://api.dropboxapi.com/2/users/get_current_account
 "#,
             preamble = preamble
         );
+        let mut test_cmd = format!(
+            "printf '%s' '{}' | base64 -d | bash -s",
+            b64.encode(inner_cmd.as_bytes())
+        );
+        inner_cmd.zeroize();
         let out = exec_ssh_command_full(&mut session, &test_cmd, Duration::from_secs(20)).await;
         test_cmd.zeroize();
-        let red_app_sec = creds.app_secret.clone();
-        let red_ref = creds.refresh_token.clone();
-        let red_acc = creds.access_token.clone();
+        let mut red_app_sec = creds.app_secret.clone();
+        let mut red_ref = creds.refresh_token.clone();
+        let mut red_acc = creds.access_token.clone();
         creds.zeroize_all();
 
         let out = out?;
         let raw_combined = if out.stdout.trim().is_empty() {
             out.stderr.clone()
-        } else {
+        } else if out.stderr.trim().is_empty() {
             out.stdout.clone()
+        } else {
+            format!("{}\n{}", out.stdout.trim(), out.stderr.trim())
         };
-        let sanitized_details = crate::secrets::redact::redact_secrets(
-            &raw_combined
-                .replace(&red_app_sec, "***REDACTED***")
-                .replace(&red_ref, "***REDACTED***")
-                .replace(&red_acc, "***REDACTED***"),
-        );
+        let sanitized_details = redact_non_empty_secrets(&raw_combined, &[&red_app_sec, &red_ref, &red_acc]);
+        red_app_sec.zeroize();
+        red_ref.zeroize();
+        red_acc.zeroize();
         let txt = out.stdout.trim();
         if out.exit_status.unwrap_or(0) == 0 && txt.contains("\"account_id\"") {
             let json: serde_json::Value = serde_json::from_str(txt).unwrap_or_default();
@@ -3585,11 +3594,12 @@ fi"#,
 
         let out = exec_ssh_command_full(&mut session, &test_cmd, Duration::from_secs(20)).await;
         test_cmd.zeroize();
-        let skey_red = skey.clone();
+        let mut skey_red = skey.clone();
         skey.zeroize();
         let out = out?;
         let txt = out.stdout.trim();
-        let clean_err = crate::secrets::redact::redact_secrets(&out.stderr.replace(&skey_red, "***REDACTED***"));
+        let clean_err = redact_non_empty_secrets(&out.stderr, &[&skey_red]);
+        skey_red.zeroize();
         if txt.contains("S3_SUCCESS") || txt.contains("S3_STATUS_200") {
             Ok(TestCloudStorageResult {
                 success: true,
@@ -5323,5 +5333,13 @@ mod tests {
         assert_eq!(uploaded, 1);
         assert_eq!(prov.as_deref(), Some("dropbox"));
         assert_eq!(rpath.as_deref(), Some("/backups/Server-1/2026-12-01_03-00PM"));
+    }
+
+    #[test]
+    fn test_redact_non_empty_secrets_ignores_empty_strings() {
+        let raw = "Error: unexpected error occurred for secret_val_123";
+        let out = redact_non_empty_secrets(raw, &["", "   ", "secret_val_123"]);
+        assert_eq!(out, "Error: unexpected error occurred for ***REDACTED***");
+        assert!(!out.contains("***REDACTED***u"));
     }
 }

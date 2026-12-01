@@ -3,7 +3,7 @@
  * Powered by Falah Tech (falah-tech.com)
  */
 
-export const APP_VERSION = '1.3.7';
+export const APP_VERSION = '1.3.8';
 export const GITHUB_REPO = 'Abdulllah321/server-command-center';
 
 export interface DocumentedRelease {
@@ -15,6 +15,13 @@ export interface DocumentedRelease {
 }
 
 export const DOCUMENTED_CHANGELOGS: Record<string, DocumentedRelease> = {
+  'v1.3.8': {
+    summary: 'Dropbox Connection Probe & Error Redaction Fix: Fixed Dropbox `users/get_current_account` probe failures caused by empty-body `Content-Type: application/json` headers and fixed empty secret strings shredding error messages with `***REDACTED***` between every character.',
+    highlights: [
+      'Fixed Dropbox Test Connection (`test_cloud_storage_connection`) sending `Content-Type: application/json` without a JSON body to `/2/users/get_current_account` and ensured the OAuth2 refresh script executes explicitly under `bash -s`.',
+      'Added `redact_non_empty_secrets` helper so empty optional fields (`access_token` or `app_secret` when using OAuth2 Refresh mode) never insert `***REDACTED***` between every character of error diagnostics.'
+    ]
+  },
   'v1.3.7': {
     summary: 'Fleet Cloud Backups & Dropbox OAuth2 Orchestration: Manage multi-server all-database backups directly from System Configuration, replicating the automated `back-up-cron` workflow with long-lived Dropbox Refresh Tokens, organized `<Server>/<YYYY-MM-DD_hh-mmAM>/` cloud folders, retention pruning, and post-upload disk cleanup.',
     highlights: [
