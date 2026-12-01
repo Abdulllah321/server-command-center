@@ -408,11 +408,12 @@ export interface BackupSchedule {
   id: string;
   server_id: string;
   name: string;
-  target_type: 'postgres' | 'mysql' | 'redis' | 'directory' | 'custom';
+  target_type: 'postgres' | 'all_postgres' | 'mysql' | 'all_mysql' | 'redis' | 'directory' | 'custom';
   target_name: string;
   cron_expression: string;
   destination_dir: string;
   retention_count: number;
+  has_db_password?: boolean;
   cloud_provider: 'none' | 's3' | 'dropbox';
   storage_provider?: 'none' | 's3' | 'dropbox' | string;
   storage_config?: string | null;
@@ -420,6 +421,12 @@ export interface BackupSchedule {
   enabled: boolean;
   is_active?: boolean;
   remote_script_path?: string | null;
+  delete_local_after_upload?: boolean;
+  cloud_retention_count?: number;
+  organize_by_server_date?: boolean;
+  timezone?: string;
+  server_name?: string | null;
+  server_hostname?: string | null;
   last_run_at: string | null;
   last_status: 'success' | 'failed' | 'running' | 'active' | string | null;
   created_at: string;
@@ -429,7 +436,7 @@ export interface BackupSchedule {
 export interface CreateBackupScheduleOptions {
   server_id: string;
   name: string;
-  target_type: 'postgres' | 'mysql' | 'redis' | 'directory' | 'custom';
+  target_type: 'postgres' | 'all_postgres' | 'mysql' | 'all_mysql' | 'redis' | 'directory' | 'custom';
   target_name: string;
   cron_expression: string;
   destination_dir?: string;
@@ -444,6 +451,71 @@ export interface CreateBackupScheduleOptions {
   storage_provider?: string;
   storage_config?: string;
   enabled?: boolean;
+  delete_local_after_upload?: boolean;
+  cloud_retention_count?: number;
+  organize_by_server_date?: boolean;
+  timezone?: string;
+}
+
+export interface DeployBackupScheduleOptions {
+  server_ids: string[];
+  name: string;
+  target_type: 'postgres' | 'all_postgres' | 'mysql' | 'all_mysql' | 'redis' | 'directory' | 'custom';
+  target_name: string;
+  cron_expression: string;
+  destination_dir?: string;
+  db_user?: string;
+  db_password?: string;
+  db_host?: string;
+  db_port?: number;
+  custom_command?: string;
+  retention_count?: number;
+  cloud_config_id?: string;
+  cloud_provider?: 'none' | 's3' | 'dropbox';
+  storage_provider?: string;
+  storage_config?: string;
+  delete_local_after_upload?: boolean;
+  cloud_retention_count?: number;
+  organize_by_server_date?: boolean;
+  timezone?: string;
+  replace_existing_by_name?: boolean;
+}
+
+export interface DeployServerResult {
+  server_id: string;
+  server_name: string;
+  success: boolean;
+  message: string;
+  schedule: BackupSchedule | null;
+}
+
+export interface RunAllBackupsOptions {
+  server_ids?: string[];
+  schedule_ids?: string[];
+  target_type?: 'postgres' | 'all_postgres' | 'mysql' | 'all_mysql' | 'redis' | 'directory' | 'custom';
+  target_name?: string;
+  destination_dir?: string;
+  db_user?: string;
+  db_password?: string;
+  db_host?: string;
+  db_port?: number;
+  cloud_config_id?: string;
+  delete_local_after_upload?: boolean;
+  cloud_retention_count?: number;
+  organize_by_server_date?: boolean;
+  timezone?: string;
+}
+
+export interface ServerBackupRunResult {
+  server_id: string;
+  server_name: string;
+  schedule_id: string | null;
+  schedule_name: string | null;
+  success: boolean;
+  message: string;
+  archive_file: string | null;
+  cloud_remote_path: string | null;
+  output: string;
 }
 
 export interface CloudStorageConfig {
@@ -541,8 +613,41 @@ export const runBackupScheduleNow = async (scheduleId: string, serverId?: string
   });
 };
 
-export const testCloudStorageConnection = async (serverId: string, provider: 's3' | 'dropbox', configJson: string): Promise<TestCloudStorageResult> => {
-  return await invoke('test_cloud_storage_connection', { serverId, provider, configJson });
+export const testCloudStorageConnection = async (
+  serverId: string,
+  provider: 's3' | 'dropbox',
+  configJson: string,
+  cloudConfigId?: string,
+): Promise<TestCloudStorageResult> => {
+  return await invoke('test_cloud_storage_connection', {
+    serverId,
+    provider,
+    configJson,
+    cloudConfigId: cloudConfigId ?? null,
+  });
+};
+
+export const listAllBackupSchedules = async (): Promise<BackupSchedule[]> => {
+  const items = await invoke<any[]>('list_all_backup_schedules');
+  return Array.isArray(items) ? items.map(normalizeBackupSchedule) : [];
+};
+
+export const deployBackupScheduleToServers = async (
+  options: DeployBackupScheduleOptions,
+): Promise<DeployServerResult[]> => {
+  const results = await invoke<any[]>('deploy_backup_schedule_to_servers', { options });
+  return Array.isArray(results)
+    ? results.map((r) => ({
+        ...r,
+        schedule: r.schedule ? normalizeBackupSchedule(r.schedule) : null,
+      }))
+    : [];
+};
+
+export const runAllServerBackupsNow = async (
+  options: RunAllBackupsOptions,
+): Promise<ServerBackupRunResult[]> => {
+  return await invoke('run_all_server_backups_now', { options });
 };
 
 export const uploadBackupToCloud = async (serverId: string, backupId: string, cloudConfigId?: string, overrideConfigJson?: string, overrideProvider?: string): Promise<CloudUploadResult> => {

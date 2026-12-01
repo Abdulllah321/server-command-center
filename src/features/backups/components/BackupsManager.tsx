@@ -54,6 +54,15 @@ import {
   Check
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { useNavigate } from 'react-router-dom';
+import { COMMON_BACKUP_TIMEZONES, formatBackupTargetBadge } from '../constants';
+import {
+  CloudConfigFields,
+  DEFAULT_CLOUD_CONFIG_FORM,
+  buildCloudConfigPayload,
+  parseCloudConfigIntoForm,
+  type CloudConfigFormState,
+} from './CloudConfigFields';
 
 interface BackupsManagerProps {
   serverId: string;
@@ -62,6 +71,7 @@ interface BackupsManagerProps {
 type BackupSubTab = 'snapshots' | 'schedules' | 'cloud';
 
 export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
+  const navigate = useNavigate();
   const [activeSubTab, setActiveSubTab] = useState<BackupSubTab>('snapshots');
 
   // --- Snapshots State ---
@@ -75,7 +85,7 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
 
   // Form State for Ad-hoc Dump
-  const [targetType, setTargetType] = useState<'postgres' | 'mysql' | 'redis' | 'directory' | 'custom'>('postgres');
+  const [targetType, setTargetType] = useState<'postgres' | 'all_postgres' | 'mysql' | 'all_mysql' | 'redis' | 'directory' | 'custom'>('postgres');
   const [targetName, setTargetName] = useState('');
   const [destinationDir, setDestinationDir] = useState('/var/backups');
   const [dbUser, setDbUser] = useState('');
@@ -101,14 +111,18 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
 
   // Schedule Form State
   const [schedName, setSchedName] = useState('');
-  const [schedTargetType, setSchedTargetType] = useState<'postgres' | 'mysql' | 'redis' | 'directory' | 'custom'>('postgres');
+  const [schedTargetType, setSchedTargetType] = useState<'postgres' | 'all_postgres' | 'mysql' | 'all_mysql' | 'redis' | 'directory' | 'custom'>('postgres');
   const [schedTargetName, setSchedTargetName] = useState('');
-  const [schedCronPreset, setSchedCronPreset] = useState<string>('twice_daily');
-  const [schedCustomCron, setSchedCustomCron] = useState<string>('0 2,14 * * *');
+  const [schedCronPreset, setSchedCronPreset] = useState<string>('twice_daily_3_15');
+  const [schedCustomCron, setSchedCustomCron] = useState<string>('0 3,15 * * *');
+  const [schedTimezone, setSchedTimezone] = useState<string>('Asia/Karachi');
   const [schedDestinationDir, setSchedDestinationDir] = useState('/var/backups');
-  const [schedRetention, setSchedRetention] = useState<number>(14);
+  const [schedRetention, setSchedRetention] = useState<number>(7);
   const [schedCloudProvider, setSchedCloudProvider] = useState<'none' | 's3' | 'dropbox'>('none');
   const [schedCloudConfigId, setSchedCloudConfigId] = useState<string>('');
+  const [schedDeleteLocalAfterUpload, setSchedDeleteLocalAfterUpload] = useState<boolean>(true);
+  const [schedCloudRetentionCount, setSchedCloudRetentionCount] = useState<number>(7);
+  const [schedOrganizeByServerDate, setSchedOrganizeByServerDate] = useState<boolean>(true);
   const [schedDbUser, setSchedDbUser] = useState('');
   const [schedDbPassword, setSchedDbPassword] = useState('');
   const [schedDbHost, setSchedDbHost] = useState('');
@@ -126,22 +140,13 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
   const [cloudConfigs, setCloudConfigs] = useState<CloudStorageConfig[]>([]);
   const [loadingCloud, setLoadingCloud] = useState(false);
   const [cloudModalOpen, setCloudModalOpen] = useState(false);
+  const [editingCloudId, setEditingCloudId] = useState<string | null>(null);
   const [savingCloud, setSavingCloud] = useState(false);
   const [testingCloud, setTestingCloud] = useState(false);
 
-  // Cloud Config Form
-  const [cloudProviderType, setCloudProviderType] = useState<'s3' | 'dropbox'>('s3');
+  // Cloud Config Form (shared with System Configuration)
   const [cloudConfigName, setCloudConfigName] = useState('');
-  // S3 Form
-  const [s3Bucket, setS3Bucket] = useState('');
-  const [s3Region, setS3Region] = useState('us-east-1');
-  const [s3AccessKey, setS3AccessKey] = useState('');
-  const [s3SecretKey, setS3SecretKey] = useState('');
-  const [s3Endpoint, setS3Endpoint] = useState('');
-  const [s3Prefix, setS3Prefix] = useState('backups/');
-  // Dropbox Form
-  const [dropboxToken, setDropboxToken] = useState('');
-  const [dropboxPrefix, setDropboxPrefix] = useState('/ServerBackups');
+  const [cloudForm, setCloudForm] = useState<CloudConfigFormState>(DEFAULT_CLOUD_CONFIG_FORM);
 
   // Ad-hoc Cloud Upload Modal
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
@@ -270,7 +275,13 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
   // --- Handlers: Snapshots ---
   const handleCreate = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    if (!targetName.trim()) {
+    const resolvedTarget =
+      targetType === 'all_mysql'
+        ? targetName.trim() || 'All MySQL Databases'
+        : targetType === 'all_postgres'
+          ? targetName.trim() || 'All PostgreSQL Databases'
+          : targetName.trim();
+    if (!resolvedTarget) {
       toast.error('Please specify a target database name or directory path');
       return;
     }
@@ -279,7 +290,7 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
     try {
       const opts: CreateBackupOptions = {
         target_type: targetType,
-        target_name: targetName.trim(),
+        target_name: resolvedTarget,
         destination_dir: destinationDir.trim() || undefined,
         db_user: dbUser.trim() || undefined,
         db_password: dbPassword.trim() || undefined,
@@ -375,23 +386,25 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
   // --- Handlers: Schedules ---
   const getCronFromPreset = (preset: string): string => {
     switch (preset) {
+      case 'twice_daily_3_15': return '0 3,15 * * *';
       case 'twice_daily': return '0 2,14 * * *';
       case 'daily': return '0 3 * * *';
       case 'every_6h': return '0 */6 * * *';
       case 'hourly': return '0 * * * *';
       case 'weekly': return '0 2 * * 0';
-      case 'custom': return schedCustomCron.trim() || '0 2,14 * * *';
-      default: return '0 2,14 * * *';
+      case 'custom': return schedCustomCron.trim() || '0 3,15 * * *';
+      default: return '0 3,15 * * *';
     }
   };
 
   const formatCronHuman = (cron: string): string => {
     const trimmed = cron.trim();
-    if (trimmed === '0 2,14 * * *') return 'Twice Daily (02:00 & 14:00 UTC)';
-    if (trimmed === '0 3 * * *') return 'Daily (03:00 UTC)';
+    if (trimmed === '0 3,15 * * *') return 'Twice Daily (03:00 & 15:00)';
+    if (trimmed === '0 2,14 * * *') return 'Twice Daily (02:00 & 14:00)';
+    if (trimmed === '0 3 * * *') return 'Daily (03:00)';
     if (trimmed === '0 */6 * * *') return 'Every 6 Hours';
     if (trimmed === '0 * * * *') return 'Hourly';
-    if (trimmed === '0 2 * * 0') return 'Weekly (Sunday 02:00 UTC)';
+    if (trimmed === '0 2 * * 0') return 'Weekly (Sunday 02:00)';
     return `Cron: ${trimmed}`;
   };
 
@@ -401,7 +414,13 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
       toast.error('Please specify a schedule name');
       return;
     }
-    if (!schedTargetName.trim()) {
+    const resolvedTarget =
+      schedTargetType === 'all_mysql'
+        ? schedTargetName.trim() || 'All MySQL Databases'
+        : schedTargetType === 'all_postgres'
+          ? schedTargetName.trim() || 'All PostgreSQL Databases'
+          : schedTargetName.trim();
+    if (!resolvedTarget) {
       toast.error('Please specify a target database name or directory path');
       return;
     }
@@ -413,7 +432,7 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
       const selectedMatch = matchingConfigs.find(c => c.id === schedCloudConfigId) || matchingConfigs[0];
       if (!selectedMatch) {
         toast.error(`No ${schedCloudProvider.toUpperCase()} storage account configured`, {
-          description: 'Please add a cloud account in the "Cloud Storage" tab or choose Local Only.',
+          description: 'Please add a cloud account in the "Cloud Storage" tab or System Settings → Cloud Backups.',
         });
         return;
       }
@@ -426,7 +445,7 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
         server_id: serverId,
         name: schedName.trim(),
         target_type: schedTargetType,
-        target_name: schedTargetName.trim(),
+        target_name: resolvedTarget,
         cron_expression: cronExpression,
         destination_dir: schedDestinationDir.trim() || '/var/backups',
         retention_count: schedRetention,
@@ -437,6 +456,10 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
         db_host: schedDbHost.trim() || undefined,
         db_port: schedDbPort ? parseInt(schedDbPort, 10) : undefined,
         custom_command: schedTargetType === 'custom' ? schedCustomCommand.trim() : undefined,
+        delete_local_after_upload: schedCloudProvider !== 'none' ? schedDeleteLocalAfterUpload : false,
+        cloud_retention_count: schedCloudRetentionCount,
+        organize_by_server_date: schedOrganizeByServerDate,
+        timezone: schedTimezone,
         enabled: true,
       };
 
@@ -510,38 +533,19 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
 
   // --- Handlers: Cloud Storage ---
   const handleTestCloudConnection = async () => {
+    const { error, configJson } = buildCloudConfigPayload(cloudForm);
+    if (error) {
+      toast.error(error);
+      return;
+    }
     setTestingCloud(true);
     try {
-      let configJson = '';
-      if (cloudProviderType === 's3') {
-        if (!s3Bucket.trim() || !s3AccessKey.trim() || !s3SecretKey.trim()) {
-          toast.error('Bucket, Access Key, and Secret Key are required');
-          setTestingCloud(false);
-          return;
-        }
-        configJson = JSON.stringify({
-          bucket: s3Bucket.trim(),
-          region: s3Region.trim() || 'us-east-1',
-          access_key: s3AccessKey.trim(),
-          secret_key: s3SecretKey.trim(),
-          access_key_id: s3AccessKey.trim(),
-          secret_access_key: s3SecretKey.trim(),
-          endpoint: s3Endpoint.trim() || undefined,
-          prefix: s3Prefix.trim() || undefined,
-        });
-      } else {
-        if (!dropboxToken.trim()) {
-          toast.error('Dropbox Access Token is required');
-          setTestingCloud(false);
-          return;
-        }
-        configJson = JSON.stringify({
-          access_token: dropboxToken.trim(),
-          prefix: dropboxPrefix.trim() || undefined,
-        });
-      }
-
-      const res = await testCloudStorageConnection(serverId, cloudProviderType, configJson);
+      const res = await testCloudStorageConnection(
+        serverId,
+        cloudForm.provider,
+        configJson,
+        editingCloudId || undefined
+      );
       if (res.success) {
         toast.success('Connection verified successfully!', { description: res.message });
       } else {
@@ -561,50 +565,27 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
       return;
     }
 
-    let configJson = '';
-    if (cloudProviderType === 's3') {
-      if (!s3Bucket.trim() || !s3AccessKey.trim() || !s3SecretKey.trim()) {
-        toast.error('Bucket, Access Key, and Secret Key are required');
-        return;
-      }
-      configJson = JSON.stringify({
-        bucket: s3Bucket.trim(),
-        region: s3Region.trim() || 'us-east-1',
-        access_key: s3AccessKey.trim(),
-        secret_key: s3SecretKey.trim(),
-        access_key_id: s3AccessKey.trim(),
-        secret_access_key: s3SecretKey.trim(),
-        endpoint: s3Endpoint.trim() || undefined,
-        prefix: s3Prefix.trim() || undefined,
-      });
-    } else {
-      if (!dropboxToken.trim()) {
-        toast.error('Dropbox Access Token is required');
-        return;
-      }
-      configJson = JSON.stringify({
-        access_token: dropboxToken.trim(),
-        prefix: dropboxPrefix.trim() || undefined,
-      });
+    const { error, configJson } = buildCloudConfigPayload(cloudForm);
+    if (error) {
+      toast.error(error);
+      return;
     }
 
     setSavingCloud(true);
     try {
       const opts: SaveCloudStorageConfigOptions = {
+        id: editingCloudId || undefined,
         name: cloudConfigName.trim(),
-        provider: cloudProviderType,
+        provider: cloudForm.provider,
         config_json: configJson,
       };
 
       await saveCloudConfig(opts);
-      toast.success('Cloud storage configuration saved!');
+      toast.success(editingCloudId ? 'Cloud configuration updated in Keychain!' : 'Cloud configuration saved to Keychain!');
       setCloudModalOpen(false);
+      setEditingCloudId(null);
       setCloudConfigName('');
-      setS3Bucket('');
-      setS3AccessKey('');
-      setS3SecretKey('');
-      setS3Endpoint('');
-      setDropboxToken('');
+      setCloudForm(DEFAULT_CLOUD_CONFIG_FORM);
       loadCloudConfigs();
     } catch (err: any) {
       toast.error('Failed to save cloud configuration', { description: err.message || String(err) });
@@ -701,12 +682,24 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
             </Badge>
           </div>
           <p className="text-sm text-muted-foreground max-w-2xl">
-            Live database dumps, server-autonomous cron schedules (e.g. 2 backups/day), automatic local retention pruning, and direct offsite sync to S3 & Dropbox.
+            Live database dumps, server-autonomous cron schedules (e.g. twice daily), automatic local &amp; cloud retention pruning, and direct offsite sync to S3 &amp; Dropbox.
           </p>
         </div>
 
-        {/* Global Tab Navigation */}
-        <div className="flex items-center p-1 rounded-xl bg-muted/60 border border-border/80 self-start sm:self-center">
+        <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 self-start sm:self-center">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => navigate('/settings?tab=backups')}
+            className="h-8 text-xs border-sky-500/30 text-sky-500 hover:bg-sky-500/10"
+          >
+            <Cloud className="h-3.5 w-3.5 mr-1.5" />
+            Fleet Policy (Settings)
+          </Button>
+
+          {/* Global Tab Navigation */}
+          <div className="flex items-center p-1 rounded-xl bg-muted/60 border border-border/80">
           <button
             type="button"
             onClick={() => setActiveSubTab('snapshots')}
@@ -758,6 +751,7 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
               </span>
             )}
           </button>
+          </div>
         </div>
       </div>
 
@@ -1080,8 +1074,12 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
                 onClick={() => {
                   setSchedName('');
                   setSchedTargetName('');
-                  setSchedCronPreset('twice_daily');
-                  setSchedRetention(14);
+                  setSchedCronPreset('twice_daily_3_15');
+                  setSchedTimezone('Asia/Karachi');
+                  setSchedRetention(7);
+                  setSchedCloudRetentionCount(7);
+                  setSchedDeleteLocalAfterUpload(true);
+                  setSchedOrganizeByServerDate(true);
                   setSchedCloudProvider('none');
                   setScheduleModalOpen(true);
                 }}
@@ -1133,7 +1131,7 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
                           <div className="flex items-center flex-wrap gap-2">
                             <span className="font-bold text-base text-foreground">{s.name}</span>
                             <Badge variant="outline" className="text-xs bg-muted text-foreground border-border uppercase font-mono">
-                              {s.target_type}
+                              {formatBackupTargetBadge(s.target_type)}
                             </Badge>
                             <Badge className="text-xs bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 font-medium">
                               {formatCronHuman(s.cron_expression)}
@@ -1272,16 +1270,9 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
                 size="sm" 
                 className="bg-sky-600 hover:bg-sky-500 text-white font-medium shadow-sm"
                 onClick={() => {
+                  setEditingCloudId(null);
                   setCloudConfigName('');
-                  setCloudProviderType('s3');
-                  setS3Bucket('');
-                  setS3Region('us-east-1');
-                  setS3AccessKey('');
-                  setS3SecretKey('');
-                  setS3Endpoint('');
-                  setS3Prefix('backups/');
-                  setDropboxToken('');
-                  setDropboxPrefix('/ServerBackups');
+                  setCloudForm(DEFAULT_CLOUD_CONFIG_FORM);
                   setCloudModalOpen(true);
                 }}
               >
@@ -1298,12 +1289,17 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
                 <Cloud className="h-12 w-12 text-muted-foreground mb-3" />
                 <h3 className="font-semibold text-lg text-foreground">No cloud storage accounts connected</h3>
                 <p className="text-sm text-muted-foreground max-w-md mt-1 mb-4">
-                  Add an Amazon S3 bucket (or S3-compatible like Cloudflare R2, MinIO, Wasabi) or a Dropbox account to enable offsite disaster recovery for all scheduled backups.
+                  Add an Amazon S3 bucket (or S3-compatible like Cloudflare R2, MinIO, Wasabi) or a Dropbox OAuth2 Refresh Token account to enable offsite disaster recovery for all scheduled backups.
                 </p>
                 <Button 
                   size="sm" 
                   className="bg-sky-600 hover:bg-sky-500 text-white"
-                  onClick={() => setCloudModalOpen(true)}
+                  onClick={() => {
+                    setEditingCloudId(null);
+                    setCloudConfigName('');
+                    setCloudForm(DEFAULT_CLOUD_CONFIG_FORM);
+                    setCloudModalOpen(true);
+                  }}
                 >
                   <Plus className="h-4 w-4 mr-2" /> Connect S3 or Dropbox
                 </Button>
@@ -1332,20 +1328,36 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
                           <div>
                             <CardTitle className="text-base font-bold text-foreground">{c.name}</CardTitle>
                             <Badge variant="outline" className="text-[10px] uppercase font-mono mt-0.5">
-                              {c.provider === 's3' ? (parsed.endpoint ? 'S3-Compatible (R2/MinIO)' : 'Amazon S3') : 'Dropbox API'}
+                              {c.provider === 's3' ? (parsed.endpoint ? 'S3-Compatible (R2/MinIO)' : 'Amazon S3') : 'Dropbox API (Keychain)'}
                             </Badge>
                           </div>
                         </div>
 
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          className="h-8 w-8 p-0 text-muted-foreground hover:text-red-500 hover:bg-red-500/10"
-                          onClick={() => handleDeleteCloudConfig(c)}
-                          title="Delete Configuration"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </Button>
+                        <div className="flex items-center gap-1">
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="h-8 px-2 text-xs text-muted-foreground hover:text-foreground"
+                            onClick={() => {
+                              setEditingCloudId(c.id);
+                              setCloudConfigName(c.name);
+                              setCloudForm(parseCloudConfigIntoForm(c.provider, c.config_json));
+                              setCloudModalOpen(true);
+                            }}
+                            title="Edit Configuration"
+                          >
+                            Edit
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="h-8 w-8 p-0 text-muted-foreground hover:text-red-500 hover:bg-red-500/10"
+                            onClick={() => handleDeleteCloudConfig(c)}
+                            title="Delete Configuration"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </Button>
+                        </div>
                       </div>
                     </CardHeader>
                     <CardContent className="p-4 pt-2 space-y-3">
@@ -1374,12 +1386,16 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
                         ) : (
                           <>
                             <div className="flex justify-between">
-                              <span className="text-muted-foreground">Auth:</span>
-                              <span className="text-foreground">OAuth2 Bearer Token (Configured)</span>
+                              <span className="text-muted-foreground">Auth Mode:</span>
+                              <span className="text-foreground">
+                                {parsed.auth_mode === 'oauth_refresh' || parsed.has_refresh_token
+                                  ? 'OAuth2 Refresh Token (Keychain)'
+                                  : 'Access Token (Keychain)'}
+                              </span>
                             </div>
                             <div className="flex justify-between">
                               <span className="text-muted-foreground">Remote Prefix:</span>
-                              <span className="text-foreground">{parsed.prefix || '/'}</span>
+                              <span className="text-foreground">{parsed.prefix || parsed.path || '/backups'}</span>
                             </div>
                           </>
                         )}
@@ -1396,7 +1412,7 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
                           onClick={async () => {
                             toast.loading('Testing connection via server...', { id: 'test-cloud' });
                             try {
-                              const res = await testCloudStorageConnection(serverId, c.provider, c.config_json);
+                              const res = await testCloudStorageConnection(serverId, c.provider, '{}', c.id);
                               if (res.success) {
                                 toast.success('Connection verified!', { id: 'test-cloud', description: res.message });
                               } else {
@@ -1439,6 +1455,8 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
               <label className="text-xs font-medium text-foreground">Target Type</label>
               <div className="grid grid-cols-2 gap-2 mt-1.5">
                 {[
+                  { id: 'all_mysql', label: '🐬 All MySQL DBs' },
+                  { id: 'all_postgres', label: '🐘 All PostgreSQL DBs' },
                   { id: 'postgres', label: '🐘 PostgreSQL DB' },
                   { id: 'mysql', label: '🐬 MySQL DB' },
                   { id: 'redis', label: '⚡ Redis RDB' },
@@ -1455,7 +1473,12 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
                         ? 'bg-indigo-600 text-white hover:bg-indigo-500' 
                         : 'border-border bg-background text-foreground hover:bg-accent'
                     }`}
-                    onClick={() => setTargetType(t.id as any)}
+                    onClick={() => {
+                      setTargetType(t.id as any);
+                      if (t.id === 'all_mysql') setTargetName('All MySQL Databases');
+                      else if (t.id === 'all_postgres') setTargetName('All PostgreSQL Databases');
+                      else if (targetName === 'All MySQL Databases' || targetName === 'All PostgreSQL Databases') setTargetName('');
+                    }}
                   >
                     {t.label}
                   </Button>
@@ -1463,7 +1486,8 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
               </div>
             </div>
 
-            <div>
+            {targetType !== 'all_mysql' && targetType !== 'all_postgres' && (
+              <div>
               <div className="flex items-center justify-between">
                 <label className="text-xs font-medium text-foreground">
                   {targetType === 'directory' ? 'Absolute Directory Path' : 'Database / Service Name'}
@@ -1609,9 +1633,10 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
                   💡 <span className="text-foreground">Auto-connection:</span> Defaults to <code className="text-indigo-600 dark:text-indigo-300 bg-muted px-1 py-0.5 rounded font-mono border border-border">postgres</code> superuser via peer socket auth or auto-detects running PostgreSQL Docker containers.
                 </p>
               )}
-            </div>
+              </div>
+            )}
 
-            {(targetType === 'postgres' || targetType === 'mysql') && (
+            {(targetType === 'postgres' || targetType === 'all_postgres' || targetType === 'mysql' || targetType === 'all_mysql') && (
               <div className="border border-border bg-muted/40 rounded-xl p-3 space-y-2.5">
                 <button
                   type="button"
@@ -1735,6 +1760,8 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
               <label className="text-xs font-medium text-foreground">Target Type</label>
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 mt-1.5">
                 {[
+                  { id: 'all_mysql', label: '🐬 All MySQL DBs' },
+                  { id: 'all_postgres', label: '🐘 All PostgreSQL DBs' },
                   { id: 'postgres', label: '🐘 PostgreSQL DB' },
                   { id: 'mysql', label: '🐬 MySQL DB' },
                   { id: 'redis', label: '⚡ Redis RDB' },
@@ -1751,7 +1778,12 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
                         ? 'bg-indigo-600 text-white hover:bg-indigo-500' 
                         : 'border-border bg-background text-foreground hover:bg-accent'
                     }`}
-                    onClick={() => setSchedTargetType(t.id as any)}
+                    onClick={() => {
+                      setSchedTargetType(t.id as any);
+                      if (t.id === 'all_mysql') setSchedTargetName('All MySQL Databases');
+                      else if (t.id === 'all_postgres') setSchedTargetName('All PostgreSQL Databases');
+                      else if (schedTargetName === 'All MySQL Databases' || schedTargetName === 'All PostgreSQL Databases') setSchedTargetName('');
+                    }}
                   >
                     {t.label}
                   </Button>
@@ -1759,7 +1791,8 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
               </div>
             </div>
 
-            <div>
+            {schedTargetType !== 'all_mysql' && schedTargetType !== 'all_postgres' && (
+              <div>
               <div className="flex items-center justify-between">
                 <label className="text-xs font-medium text-foreground">
                   {schedTargetType === 'directory' ? 'Absolute Directory Path' : 'Database / Service Name'}
@@ -1899,9 +1932,10 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
                   </div>
                 </div>
               )}
-            </div>
+              </div>
+            )}
 
-            {(schedTargetType === 'postgres' || schedTargetType === 'mysql') && (
+            {(schedTargetType === 'postgres' || schedTargetType === 'all_postgres' || schedTargetType === 'mysql' || schedTargetType === 'all_mysql') && (
               <div className="border border-border bg-muted/40 rounded-xl p-3 space-y-2.5">
                 <button
                   type="button"
@@ -1993,7 +2027,29 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
-                {/* 2x Daily Featured Button */}
+                {/* 2x Daily (back-up-cron default 3 AM / 3 PM) */}
+                <div 
+                  onClick={() => setSchedCronPreset('twice_daily_3_15')}
+                  className={`p-3 rounded-xl border cursor-pointer transition-all ${
+                    schedCronPreset === 'twice_daily_3_15'
+                      ? 'border-indigo-500 bg-indigo-500/10 ring-1 ring-indigo-500/40'
+                      : 'border-border bg-card/60 hover:border-border/90'
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-xs text-foreground flex items-center gap-1.5">
+                      ⭐ 2x Daily (3 AM / 3 PM)
+                    </span>
+                    <Badge variant="outline" className="text-[10px] font-mono bg-indigo-500/20 text-indigo-600 dark:text-indigo-400 border-indigo-500/30">
+                      0 3,15 * * *
+                    </Badge>
+                  </div>
+                  <p className="text-[11px] text-muted-foreground mt-1">
+                    Matches back-up-cron twice-daily schedule in selected timezone.
+                  </p>
+                </div>
+
+                {/* 2x Daily 2 AM / 2 PM */}
                 <div 
                   onClick={() => setSchedCronPreset('twice_daily')}
                   className={`p-3 rounded-xl border cursor-pointer transition-all ${
@@ -2004,14 +2060,14 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
                 >
                   <div className="flex items-center justify-between">
                     <span className="font-semibold text-xs text-foreground flex items-center gap-1.5">
-                      ⭐ 2 Backups a Day
+                      🕛 2x Daily (2 AM / 2 PM)
                     </span>
-                    <Badge variant="outline" className="text-[10px] font-mono bg-indigo-500/20 text-indigo-600 dark:text-indigo-400 border-indigo-500/30">
+                    <Badge variant="outline" className="text-[10px] font-mono">
                       0 2,14 * * *
                     </Badge>
                   </div>
                   <p className="text-[11px] text-muted-foreground mt-1">
-                    Runs every 12 hours at 02:00 and 14:00 server time.
+                    Runs every 12 hours at 02:00 and 14:00.
                   </p>
                 </div>
 
@@ -2206,27 +2262,64 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
               </div>
 
               {schedCloudProvider !== 'none' && (
-                <div className="space-y-2 pt-2 border-t border-border">
-                  <label className="text-[11px] text-muted-foreground">Select Cloud Storage Account</label>
-                  {cloudConfigs.filter(c => c.provider === schedCloudProvider).length === 0 ? (
-                    <div className="text-xs text-amber-500 p-2 rounded bg-amber-500/10 border border-amber-500/20">
-                      No {schedCloudProvider.toUpperCase()} configurations found. Please create one in the "Cloud Storage" tab first or click "Cancel" to configure it.
-                    </div>
-                  ) : (
-                    <select
-                      value={schedCloudConfigId}
-                      onChange={e => setSchedCloudConfigId(e.target.value)}
-                      className="w-full text-xs h-9 rounded-md border border-input bg-background px-3 py-1 text-foreground"
-                    >
-                      {cloudConfigs
-                        .filter(c => c.provider === schedCloudProvider)
-                        .map(c => (
-                          <option key={c.id} value={c.id}>
-                            {c.name}
-                          </option>
+                <div className="space-y-3 pt-2 border-t border-border">
+                  <div>
+                    <label className="text-[11px] text-muted-foreground">Select Cloud Storage Account</label>
+                    {cloudConfigs.filter(c => c.provider === schedCloudProvider).length === 0 ? (
+                      <div className="text-xs text-amber-500 p-2 mt-1 rounded bg-amber-500/10 border border-amber-500/20">
+                        No {schedCloudProvider.toUpperCase()} configurations found. Please create one in the "Cloud Storage" tab or System Settings → Cloud Backups.
+                      </div>
+                    ) : (
+                      <select
+                        value={schedCloudConfigId}
+                        onChange={e => setSchedCloudConfigId(e.target.value)}
+                        className="w-full mt-1 text-xs h-9 rounded-md border border-input bg-background px-3 py-1 text-foreground"
+                      >
+                        {cloudConfigs
+                          .filter(c => c.provider === schedCloudProvider)
+                          .map(c => (
+                            <option key={c.id} value={c.id}>
+                              {c.name}
+                            </option>
+                          ))}
+                      </select>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="text-[11px] text-muted-foreground">Schedule Timezone</label>
+                      <select
+                        value={schedTimezone}
+                        onChange={e => setSchedTimezone(e.target.value)}
+                        className="w-full mt-1 text-xs h-8 rounded-md border border-input bg-background px-2 text-foreground"
+                      >
+                        {COMMON_BACKUP_TIMEZONES.map(tz => (
+                          <option key={tz.value} value={tz.value}>{tz.label}</option>
                         ))}
-                    </select>
-                  )}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="text-[11px] text-muted-foreground">Keep Last N Cloud Runs</label>
+                      <Input
+                        type="number"
+                        min={0}
+                        max={365}
+                        value={schedCloudRetentionCount}
+                        onChange={e => setSchedCloudRetentionCount(Math.max(0, Number(e.target.value) || 0))}
+                        className="mt-1 h-8 text-xs font-mono bg-background border-input text-foreground"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 text-xs pt-0.5">
+                    <span className="text-muted-foreground">Organize &lt;Server&gt;/&lt;Date&gt;/ folders</span>
+                    <Switch checked={schedOrganizeByServerDate} onCheckedChange={setSchedOrganizeByServerDate} />
+                  </div>
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="text-muted-foreground">Delete local files after verified upload</span>
+                    <Switch checked={schedDeleteLocalAfterUpload} onCheckedChange={setSchedDeleteLocalAfterUpload} />
+                  </div>
                 </div>
               )}
             </div>
@@ -2252,10 +2345,10 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 text-foreground">
               <Cloud className="h-5 w-5 text-sky-500" />
-              Connect Cloud Storage Provider
+              {editingCloudId ? 'Edit Cloud Storage Provider' : 'Connect Cloud Storage Provider'}
             </DialogTitle>
             <DialogDescription className="text-muted-foreground text-xs">
-              Configure credentials for Amazon S3 (or S3-compatible endpoints) or Dropbox to enable remote disaster recovery.
+              Save Amazon S3 (or S3-compatible) credentials or Dropbox OAuth2 Refresh Tokens to OS Keychain for automated disaster recovery.
             </DialogDescription>
           </DialogHeader>
 
@@ -2265,29 +2358,29 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
               <div className="grid grid-cols-2 gap-2 mt-1.5">
                 <Button
                   type="button"
-                  variant={cloudProviderType === 's3' ? 'default' : 'outline'}
+                  variant={cloudForm.provider === 'dropbox' ? 'default' : 'outline'}
                   size="sm"
                   className={`text-xs h-9 ${
-                    cloudProviderType === 's3' 
-                      ? 'bg-amber-600 text-white hover:bg-amber-500' 
-                      : 'border-border bg-background text-foreground hover:bg-accent'
-                  }`}
-                  onClick={() => setCloudProviderType('s3')}
-                >
-                  🪣 Amazon S3 / S3-Compatible
-                </Button>
-                <Button
-                  type="button"
-                  variant={cloudProviderType === 'dropbox' ? 'default' : 'outline'}
-                  size="sm"
-                  className={`text-xs h-9 ${
-                    cloudProviderType === 'dropbox' 
+                    cloudForm.provider === 'dropbox' 
                       ? 'bg-blue-600 text-white hover:bg-blue-500' 
                       : 'border-border bg-background text-foreground hover:bg-accent'
                   }`}
-                  onClick={() => setCloudProviderType('dropbox')}
+                  onClick={() => setCloudForm(f => ({ ...f, provider: 'dropbox' }))}
                 >
-                  📦 Dropbox
+                  📦 Dropbox (OAuth2 Refresh)
+                </Button>
+                <Button
+                  type="button"
+                  variant={cloudForm.provider === 's3' ? 'default' : 'outline'}
+                  size="sm"
+                  className={`text-xs h-9 ${
+                    cloudForm.provider === 's3' 
+                      ? 'bg-amber-600 text-white hover:bg-amber-500' 
+                      : 'border-border bg-background text-foreground hover:bg-accent'
+                  }`}
+                  onClick={() => setCloudForm(f => ({ ...f, provider: 's3' }))}
+                >
+                  🪣 Amazon S3 / S3-Compatible
                 </Button>
               </div>
             </div>
@@ -2295,7 +2388,7 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
             <div>
               <label className="text-xs font-medium text-foreground">Configuration Name</label>
               <Input
-                placeholder={cloudProviderType === 's3' ? 'e.g. AWS Production S3 or Cloudflare R2' : 'e.g. Dropbox Business Backup'}
+                placeholder={cloudForm.provider === 's3' ? 'e.g. AWS Production S3 or Cloudflare R2' : 'e.g. Dropbox Production Backups'}
                 value={cloudConfigName}
                 onChange={e => setCloudConfigName(e.target.value)}
                 required
@@ -2303,102 +2396,7 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
               />
             </div>
 
-            {cloudProviderType === 's3' ? (
-              <div className="space-y-3 p-3 rounded-xl border border-border bg-muted/30">
-                <div className="grid grid-cols-2 gap-2.5">
-                  <div>
-                    <label className="text-[11px] text-muted-foreground">S3 Bucket Name *</label>
-                    <Input
-                      placeholder="my-server-backups"
-                      value={s3Bucket}
-                      onChange={e => setS3Bucket(e.target.value)}
-                      required
-                      className="mt-1 h-8 text-xs font-mono bg-background border-input text-foreground"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[11px] text-muted-foreground">AWS Region</label>
-                    <Input
-                      placeholder="us-east-1 (or auto for R2)"
-                      value={s3Region}
-                      onChange={e => setS3Region(e.target.value)}
-                      className="mt-1 h-8 text-xs font-mono bg-background border-input text-foreground"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="text-[11px] text-muted-foreground">Access Key ID *</label>
-                  <Input
-                    placeholder="AKIAIOSFODNN7EXAMPLE"
-                    value={s3AccessKey}
-                    onChange={e => setS3AccessKey(e.target.value)}
-                    required
-                    className="mt-1 h-8 text-xs font-mono bg-background border-input text-foreground"
-                  />
-                </div>
-
-                <div>
-                  <label className="text-[11px] text-muted-foreground">Secret Access Key *</label>
-                  <Input
-                    type="password"
-                    placeholder="wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
-                    value={s3SecretKey}
-                    onChange={e => setS3SecretKey(e.target.value)}
-                    required
-                    className="mt-1 h-8 text-xs font-mono bg-background border-input text-foreground"
-                  />
-                </div>
-
-                <div>
-                  <label className="text-[11px] text-muted-foreground">Custom Endpoint URL (Optional)</label>
-                  <Input
-                    placeholder="https://<account-id>.r2.cloudflarestorage.com or MinIO URL"
-                    value={s3Endpoint}
-                    onChange={e => setS3Endpoint(e.target.value)}
-                    className="mt-1 h-8 text-xs font-mono bg-background border-input text-foreground"
-                  />
-                  <span className="text-[10px] text-muted-foreground">Leave blank for standard AWS S3</span>
-                </div>
-
-                <div>
-                  <label className="text-[11px] text-muted-foreground">Remote Key Prefix (Folder Path)</label>
-                  <Input
-                    placeholder="backups/production/"
-                    value={s3Prefix}
-                    onChange={e => setS3Prefix(e.target.value)}
-                    className="mt-1 h-8 text-xs font-mono bg-background border-input text-foreground"
-                  />
-                </div>
-              </div>
-            ) : (
-              <div className="space-y-3 p-3 rounded-xl border border-border bg-muted/30">
-                <div>
-                  <label className="text-[11px] text-muted-foreground">Dropbox Access Token *</label>
-                  <Input
-                    type="password"
-                    placeholder="sl.u.AF3... (Scoped access token)"
-                    value={dropboxToken}
-                    onChange={e => setDropboxToken(e.target.value)}
-                    required
-                    className="mt-1 h-8 text-xs font-mono bg-background border-input text-foreground"
-                  />
-                  <p className="text-[10px] text-muted-foreground mt-1">
-                    Generate an OAuth2 access token with <code className="text-primary">files.content.write</code> permission in the Dropbox App Console.
-                  </p>
-                </div>
-
-                <div>
-                  <label className="text-[11px] text-muted-foreground">Remote Destination Folder</label>
-                  <Input
-                    placeholder="/ServerBackups"
-                    value={dropboxPrefix}
-                    onChange={e => setDropboxPrefix(e.target.value)}
-                    className="mt-1 h-8 text-xs font-mono bg-background border-input text-foreground"
-                  />
-                </div>
-              </div>
-            )}
+            <CloudConfigFields value={cloudForm} onChange={setCloudForm} />
 
             <DialogFooter className="pt-2 flex items-center justify-between sm:justify-between w-full">
               <Button 

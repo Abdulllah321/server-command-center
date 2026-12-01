@@ -5,6 +5,7 @@ import { RebuildProfileManager } from '@/features/rebuild/components/RebuildProf
 import { KnownHostsManager } from '@/features/settings/components/KnownHostsManager';
 import { GeneralPreferences } from '@/features/settings/components/GeneralPreferences';
 import { UpdateTracker } from '@/features/settings/components/UpdateTracker';
+import { SystemBackupOrchestrator } from '@/features/backups/components/SystemBackupOrchestrator';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Badge } from '@/components/ui/badge';
 import { 
@@ -14,6 +15,7 @@ import {
   Rocket, 
   Sliders, 
   Sparkles,
+  Cloud,
   Lock, 
   Unlock 
 } from 'lucide-react';
@@ -63,8 +65,16 @@ export const Settings = () => {
       accentColor: 'text-amber-400', 
       accentBg: 'bg-amber-400' 
     },
+    {
+      id: 'backups',
+      label: 'Cloud Backups & Cron',
+      shortLabel: 'Cloud Backups',
+      icon: Cloud,
+      accentColor: 'text-sky-400',
+      accentBg: 'bg-sky-400'
+    },
     { 
-      id: 'preferences', 
+      id: 'preferences',  
       label: 'Preferences & Terminal', 
       shortLabel: 'Preferences',
       icon: Sliders, 
@@ -152,7 +162,12 @@ export const Settings = () => {
           <RebuildProfileManager />
         </TabsContent>
 
-        {/* Tab 4: Preferences & Terminal */}
+        {/* Tab 4: Fleet Cloud Backups & Cron Orchestrator */}
+        <TabsContent value="backups" className="flex-1 mt-6 overflow-y-auto pr-2 space-y-6">
+          <SystemBackupOrchestrator />
+        </TabsContent>
+
+        {/* Tab 5: Preferences & Terminal */}
         <TabsContent value="preferences" className="flex-1 mt-6 overflow-y-auto pr-2 space-y-6">
           <GeneralPreferences />
         </TabsContent>

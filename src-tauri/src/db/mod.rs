@@ -62,6 +62,7 @@ fn run_migrations(conn: &mut Connection) -> Result<()> {
         ("0008_server_metrics_history", include_str!("migrations/0008_server_metrics_history.sql")),
         ("0009_server_provisioning", include_str!("migrations/0009_server_provisioning.sql")),
         ("0010_server_sudo_mode", include_str!("migrations/0010_server_sudo_mode.sql")),
+        ("0011_backup_policies", include_str!("migrations/0011_backup_policies.sql")),
     ];
 
     for (migration_id, migration_sql) in migrations {

@@ -3,7 +3,7 @@
  * Powered by Falah Tech (falah-tech.com)
  */
 
-export const APP_VERSION = '1.3.6';
+export const APP_VERSION = '1.3.7';
 export const GITHUB_REPO = 'Abdulllah321/server-command-center';
 
 export interface DocumentedRelease {
@@ -15,6 +15,20 @@ export interface DocumentedRelease {
 }
 
 export const DOCUMENTED_CHANGELOGS: Record<string, DocumentedRelease> = {
+  'v1.3.7': {
+    summary: 'Fleet Cloud Backups & Dropbox OAuth2 Orchestration: Manage multi-server all-database backups directly from System Configuration, replicating the automated `back-up-cron` workflow with long-lived Dropbox Refresh Tokens, organized `<Server>/<YYYY-MM-DD_hh-mmAM>/` cloud folders, retention pruning, and post-upload disk cleanup.',
+    highlights: [
+      'System Configuration → Cloud Backups & Cron Orchestrator: Configure Dropbox & S3 storage accounts once, select multiple servers in a fleet matrix, deploy cron policies across servers in parallel, or run immediate multi-server backup & cloud sync runs.',
+      'Dropbox OAuth2 Refresh Token Flow: Exchanges long-lived `refresh_token` + `app_key` (+ `app_secret`) on every run alongside direct token fallback, with all secrets encrypted in OS Keychain rather than plaintext SQLite rows.',
+      'All-Database Auto-Discovery Batch Mode (`all_mysql` & `all_postgres`): Automatically excludes system databases and dumps each user database individually (`--skip-lock-tables --single-transaction --routines --triggers --no-tablespaces`), uploading `<db>.sql.gz` files into `<Root>/<Server>/<YYYY-MM-DD_hh-mmAM>/` on Dropbox (single or >140MB chunked sessions).',
+      'Timezone-Aware Cron Translation & Retention Pruning: Schedule in `Asia/Karachi`, `UTC`, or local time (automatically offset to server cron clock), delete local dumps after verified cloud upload, and prune old Dropbox timestamp folders beyond the configured retention count (`7` default).'
+    ],
+    fixes: [
+      'Fixed scheduled cron cloud uploads silently warning instead of failing loudly on Dropbox/S3 upload errors.',
+      'Synced `cloud_uploaded`, `cloud_provider`, `cloud_remote_path`, and `cloud_uploaded_at` from `scc_backup_manifest.jsonl` into local backup history.',
+      'Added Dropbox `/2/files/download_zip` support when downloading folder-based cloud backups whose local dumps were cleaned after upload.'
+    ]
+  },
   'v1.3.6': {
     summary: 'Non-Root SSH Privilege Escalation (Sudo) & /root Feasibility Upgrade: Enabled full Database Explorer, Backups, Schedules, File Browser (/root), and PM2 functionality when logged into a server as a non-root administrator user.',
     highlights: [

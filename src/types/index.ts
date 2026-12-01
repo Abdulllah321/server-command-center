@@ -207,7 +207,7 @@ export interface LogSession {
 }
 
 export interface CreateBackupOptions {
-  target_type: 'postgres' | 'mysql' | 'redis' | 'directory' | 'custom';
+  target_type: 'postgres' | 'all_postgres' | 'mysql' | 'all_mysql' | 'redis' | 'directory' | 'custom';
   target_name: string;
   destination_dir?: string;
   custom_command?: string;
@@ -217,11 +217,12 @@ export interface BackupSchedule {
   id: string;
   server_id: string;
   name: string;
-  target_type: 'postgres' | 'mysql' | 'redis' | 'directory' | 'custom';
+  target_type: 'postgres' | 'all_postgres' | 'mysql' | 'all_mysql' | 'redis' | 'directory' | 'custom';
   target_name: string;
   cron_expression: string;
   destination_dir: string;
   retention_count: number;
+  has_db_password?: boolean;
   cloud_provider: 'none' | 's3' | 'dropbox';
   storage_provider?: 'none' | 's3' | 'dropbox' | string;
   storage_config?: string | null;
@@ -229,6 +230,12 @@ export interface BackupSchedule {
   enabled: boolean;
   is_active?: boolean;
   remote_script_path?: string | null;
+  delete_local_after_upload?: boolean;
+  cloud_retention_count?: number;
+  organize_by_server_date?: boolean;
+  timezone?: string;
+  server_name?: string | null;
+  server_hostname?: string | null;
   last_run_at: string | null;
   last_status: 'success' | 'failed' | 'running' | 'active' | string | null;
   created_at: string;
@@ -238,7 +245,7 @@ export interface BackupSchedule {
 export interface CreateBackupScheduleOptions {
   server_id: string;
   name: string;
-  target_type: 'postgres' | 'mysql' | 'redis' | 'directory' | 'custom';
+  target_type: 'postgres' | 'all_postgres' | 'mysql' | 'all_mysql' | 'redis' | 'directory' | 'custom';
   target_name: string;
   cron_expression: string;
   destination_dir?: string;
@@ -253,6 +260,71 @@ export interface CreateBackupScheduleOptions {
   storage_provider?: string;
   storage_config?: string;
   enabled?: boolean;
+  delete_local_after_upload?: boolean;
+  cloud_retention_count?: number;
+  organize_by_server_date?: boolean;
+  timezone?: string;
+}
+
+export interface DeployBackupScheduleOptions {
+  server_ids: string[];
+  name: string;
+  target_type: 'postgres' | 'all_postgres' | 'mysql' | 'all_mysql' | 'redis' | 'directory' | 'custom';
+  target_name: string;
+  cron_expression: string;
+  destination_dir?: string;
+  db_user?: string;
+  db_password?: string;
+  db_host?: string;
+  db_port?: number;
+  custom_command?: string;
+  retention_count?: number;
+  cloud_config_id?: string;
+  cloud_provider?: 'none' | 's3' | 'dropbox';
+  storage_provider?: string;
+  storage_config?: string;
+  delete_local_after_upload?: boolean;
+  cloud_retention_count?: number;
+  organize_by_server_date?: boolean;
+  timezone?: string;
+  replace_existing_by_name?: boolean;
+}
+
+export interface DeployServerResult {
+  server_id: string;
+  server_name: string;
+  success: boolean;
+  message: string;
+  schedule: BackupSchedule | null;
+}
+
+export interface RunAllBackupsOptions {
+  server_ids?: string[];
+  schedule_ids?: string[];
+  target_type?: 'postgres' | 'all_postgres' | 'mysql' | 'all_mysql' | 'redis' | 'directory' | 'custom';
+  target_name?: string;
+  destination_dir?: string;
+  db_user?: string;
+  db_password?: string;
+  db_host?: string;
+  db_port?: number;
+  cloud_config_id?: string;
+  delete_local_after_upload?: boolean;
+  cloud_retention_count?: number;
+  organize_by_server_date?: boolean;
+  timezone?: string;
+}
+
+export interface ServerBackupRunResult {
+  server_id: string;
+  server_name: string;
+  schedule_id: string | null;
+  schedule_name: string | null;
+  success: boolean;
+  message: string;
+  archive_file: string | null;
+  cloud_remote_path: string | null;
+  output: string;
 }
 
 export interface CloudStorageConfig {
@@ -268,16 +340,28 @@ export interface S3ConfigData {
   bucket: string;
   region: string;
   access_key: string;
-  secret_key: string;
+  secret_key?: string;
   access_key_id?: string;
   secret_access_key?: string;
   endpoint?: string;
   prefix?: string;
+  has_secret_key?: boolean;
 }
 
 export interface DropboxConfigData {
-  access_token: string;
+  auth_mode?: 'oauth_refresh' | 'access_token';
+  app_key?: string;
+  app_secret?: string;
+  refresh_token?: string;
+  access_token?: string;
   prefix?: string;
+  path?: string;
+  clear_access_token?: boolean;
+  clear_refresh_token?: boolean;
+  clear_app_secret?: boolean;
+  has_refresh_token?: boolean;
+  has_app_secret?: boolean;
+  has_access_token?: boolean;
 }
 
 export interface SaveCloudStorageConfigOptions {
