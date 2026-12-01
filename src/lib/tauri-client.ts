@@ -1,6 +1,17 @@
 import { invoke } from '@tauri-apps/api/core';
-import type { Server, AuthMethod, RebuildProfile, RebuildStep, CreateCredentialPayload, CredentialMetadataExtended, Application, CreateApplicationOptions, Command, ServerGroupTree, ServerGroup, UpdateGroupPayload, WindowsHelloStatus, RemoteFileEntry, RemoteDirectoryListing, RemoteFileContent, DownloadedFilePayload, UploadFileChunkPayload, EnvFileEntry, EnvVariableItem, EnvBackupEntry, EnvFileDetails, FleetServerResult, FleetExecutionSummary, DatabaseQueryResult, DatabaseConnectionStats, DatabaseSchemaSummary, DatabaseEngine, DatabaseCredentials, DatabaseConnectionItem, DatabaseTableInfo, CronJobItem, SaveCronJobPayload, CronRunResult, MetricPoint, MetricsHistoryRange, ProcessItem, ProcessSortBy, SslCertificate, SslOverview, IssueCertPayload, ProvisionPlan, ProvisionSessionInfo, ProvisionStep, ProvisionRecord, NewServerDetails } from '../types';
-export type { Server, AuthMethod, RebuildProfile, RebuildStep, CreateCredentialPayload, CredentialMetadataExtended, Application, CreateApplicationOptions, Command, ServerGroupTree, ServerGroup, UpdateGroupPayload, WindowsHelloStatus, RemoteFileEntry, RemoteDirectoryListing, RemoteFileContent, DownloadedFilePayload, UploadFileChunkPayload, EnvFileEntry, EnvVariableItem, EnvBackupEntry, EnvFileDetails, FleetServerResult, FleetExecutionSummary, DatabaseQueryResult, DatabaseConnectionStats, DatabaseSchemaSummary, DatabaseEngine, DatabaseCredentials, DatabaseConnectionItem, DatabaseTableInfo, CronJobItem, SaveCronJobPayload, CronRunResult, MetricPoint, MetricsHistoryRange, ProcessItem, ProcessSortBy, SslCertificate, SslOverview, IssueCertPayload, ProvisionPlan, ProvisionSessionInfo, ProvisionStep, ProvisionRecord, NewServerDetails };
+import type { Server, AuthMethod, SudoMode, SudoTestResult, RebuildProfile, RebuildStep, CreateCredentialPayload, CredentialMetadataExtended, Application, CreateApplicationOptions, Command, ServerGroupTree, ServerGroup, UpdateGroupPayload, WindowsHelloStatus, RemoteFileEntry, RemoteDirectoryListing, RemoteFileContent, DownloadedFilePayload, UploadFileChunkPayload, EnvFileEntry, EnvVariableItem, EnvBackupEntry, EnvFileDetails, FleetServerResult, FleetExecutionSummary, DatabaseQueryResult, DatabaseConnectionStats, DatabaseSchemaSummary, DatabaseEngine, DatabaseCredentials, DatabaseConnectionItem, DatabaseTableInfo, CronJobItem, SaveCronJobPayload, CronRunResult, MetricPoint, MetricsHistoryRange, ProcessItem, ProcessSortBy, SslCertificate, SslOverview, IssueCertPayload, ProvisionPlan, ProvisionSessionInfo, ProvisionStep, ProvisionRecord, NewServerDetails } from '../types';
+export type { Server, AuthMethod, SudoMode, SudoTestResult, RebuildProfile, RebuildStep, CreateCredentialPayload, CredentialMetadataExtended, Application, CreateApplicationOptions, Command, ServerGroupTree, ServerGroup, UpdateGroupPayload, WindowsHelloStatus, RemoteFileEntry, RemoteDirectoryListing, RemoteFileContent, DownloadedFilePayload, UploadFileChunkPayload, EnvFileEntry, EnvVariableItem, EnvBackupEntry, EnvFileDetails, FleetServerResult, FleetExecutionSummary, DatabaseQueryResult, DatabaseConnectionStats, DatabaseSchemaSummary, DatabaseEngine, DatabaseCredentials, DatabaseConnectionItem, DatabaseTableInfo, CronJobItem, SaveCronJobPayload, CronRunResult, MetricPoint, MetricsHistoryRange, ProcessItem, ProcessSortBy, SslCertificate, SslOverview, IssueCertPayload, ProvisionPlan, ProvisionSessionInfo, ProvisionStep, ProvisionRecord, NewServerDetails };
+
+export type CreateServerPayload = Omit<Server, 'id' | 'status' | 'last_checked_at' | 'created_at' | 'updated_at'> & {
+  sudo_mode?: SudoMode;
+  sudo_password?: string;
+};
+
+export type UpdateServerPayload = Partial<Server> & {
+  sudo_mode?: SudoMode;
+  sudo_password?: string;
+  clear_sudo_password?: boolean;
+};
 
 // Servers
 export const listServers = async (): Promise<Server[]> => {
@@ -11,12 +22,16 @@ export const getServer = async (id: string): Promise<Server> => {
   return await invoke('get_server', { id });
 };
 
-export const createServer = async (server: Omit<Server, 'id' | 'status' | 'last_checked_at' | 'created_at' | 'updated_at'>): Promise<Server> => {
+export const createServer = async (server: CreateServerPayload): Promise<Server> => {
   return await invoke('create_server', { server });
 };
 
-export const updateServer = async (id: string, updates: Partial<Server>): Promise<Server> => {
+export const updateServer = async (id: string, updates: UpdateServerPayload): Promise<Server> => {
   return await invoke('update_server', { id, updates });
+};
+
+export const testServerSudo = async (serverId: string): Promise<SudoTestResult> => {
+  return await invoke('test_server_sudo', { serverId });
 };
 
 export const requestConfirmation = async (actionDescription: string, targets?: string[]): Promise<string> => {

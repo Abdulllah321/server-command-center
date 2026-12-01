@@ -845,6 +845,11 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
               <div className="min-w-0">
                 <span className="font-semibold">Database discovery note: </span>
                 <span className="font-mono text-[11px] break-all text-amber-200/90">{dbError}</span>
+                {dbError.toLowerCase().includes('sudo') && (
+                  <div className="text-[11px] text-amber-200/80 mt-0.5">
+                    Tip: Click <span className="font-semibold">Edit</span> in the server header above and configure <span className="font-semibold">Root Privilege Escalation (Sudo)</span>.
+                  </div>
+                )}
               </div>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">

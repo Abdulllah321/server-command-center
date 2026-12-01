@@ -81,6 +81,7 @@ pub fn run() {
         commands::servers::create_server,
         commands::servers::update_server,
         commands::servers::delete_server,
+        commands::servers::test_server_sudo,
         commands::credentials::create_credential,
         commands::credentials::get_credential_metadata,
         commands::credentials::list_credentials_metadata,

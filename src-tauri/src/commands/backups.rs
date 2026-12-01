@@ -1,9 +1,12 @@
 use base64::engine::general_purpose::STANDARD as b64;
 use base64::Engine as _;
+use std::fmt;
+use zeroize::Zeroize;
 use crate::AppState;
 use crate::error::{CommandError, CommandResult};
 use crate::db::{log_activity, ActivityEntry, actions};
 use crate::commands::confirmation::consume_token;
+use crate::ssh::sudo::{exec_privileged_bash, resolve_sudo_context, stream_privileged_file};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use std::time::Instant;
@@ -39,7 +42,7 @@ pub struct DownloadBackupResult {
     pub bytes_written: u64,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 pub struct CreateBackupOptions {
     pub target_type: String, // "postgres", "mysql", "redis", "directory", "custom"
     pub target_name: String,
@@ -49,6 +52,30 @@ pub struct CreateBackupOptions {
     pub db_host: Option<String>,
     pub db_port: Option<u16>,
     pub custom_command: Option<String>,
+}
+
+impl fmt::Debug for CreateBackupOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CreateBackupOptions")
+            .field("target_type", &self.target_type)
+            .field("target_name", &self.target_name)
+            .field("destination_dir", &self.destination_dir)
+            .field("db_user", &self.db_user)
+            .field("db_password", &self.db_password.as_ref().map(|_| "***REDACTED***"))
+            .field("db_host", &self.db_host)
+            .field("db_port", &self.db_port)
+            .finish()
+    }
+}
+
+fn sanitize_backup_error(raw: &str, sudo: &crate::ssh::sudo::ResolvedSudo, db_pass: Option<&str>) -> String {
+    let mut cleaned = sudo.sanitize_text(raw);
+    if let Some(p) = db_pass {
+        if !p.is_empty() {
+            cleaned = cleaned.replace(p, "***REDACTED***");
+        }
+    }
+    cleaned.trim().to_string()
 }
 
 #[derive(Debug, Default)]
@@ -110,19 +137,6 @@ async fn exec_ssh_command_full(
         exit_code = Some(0);
     }
     Ok(SshCommandOutput { stdout, stderr, exit_status: exit_code })
-}
-
-async fn exec_ssh_command(
-    session: &mut Handle<SshClientHandler>,
-    cmd: &str,
-) -> Result<String, CommandError> {
-    let out = exec_ssh_command_full(session, cmd, Duration::from_secs(120)).await?;
-    if let Some(code) = out.exit_status {
-        if code != 0 && out.stdout.is_empty() && !out.stderr.is_empty() {
-            return Err(CommandError::Internal(out.stderr.trim().to_string()));
-        }
-    }
-    Ok(out.stdout)
 }
 
 #[tauri::command]
@@ -203,18 +217,20 @@ pub async fn create_backup(
     }
 
     let backup_id = Uuid::new_v4().to_string();
-    let dest_dir = options.destination_dir.as_deref().unwrap_or("/var/backups");
+    let dest_dir = options.destination_dir.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or("/var/backups");
     let timestamp_str = chrono::Utc::now().format("%Y%m%d_%H%M%S").to_string();
     let sanitized_target = options.target_name.replace(['/', '\\', ' '], "_");
     
     let dest_file = match options.target_type.as_str() {
-        "postgres" => format!("{}/pg_{}_{}.sql.gz", dest_dir, sanitized_target, timestamp_str),
-        "mysql" => format!("{}/mysql_{}_{}.sql.gz", dest_dir, sanitized_target, timestamp_str),
-        "redis" => format!("{}/redis_{}_{}.rdb", dest_dir, sanitized_target, timestamp_str),
-        _ => format!("{}/backup_{}_{}.tar.gz", dest_dir, sanitized_target, timestamp_str),
+        "postgres" => format!("{}/pg_{}_{}.sql.gz", dest_dir.trim_end_matches('/'), sanitized_target, timestamp_str),
+        "mysql" => format!("{}/mysql_{}_{}.sql.gz", dest_dir.trim_end_matches('/'), sanitized_target, timestamp_str),
+        "redis" => format!("{}/redis_{}_{}.rdb", dest_dir.trim_end_matches('/'), sanitized_target, timestamp_str),
+        _ => format!("{}/backup_{}_{}.tar.gz", dest_dir.trim_end_matches('/'), sanitized_target, timestamp_str),
     };
 
     let start_time = Instant::now();
+    let sudo = resolve_sudo_context(&state.db, &server_id)?;
+    let mut pass_for_redact = options.db_password.clone().unwrap_or_default();
 
     // 1. Acquire pooled SSH session
     let session_arc = state.session_manager
@@ -222,231 +238,220 @@ pub async fn create_backup(
         .await?;
     let mut session = session_arc.lock().await;
 
-    // 2. Prepare destination directory on remote
-    let mkdir_cmd = format!("mkdir -p {}", dest_dir);
-    let _ = exec_ssh_command(&mut session, &mkdir_cmd).await;
+    // 2. Build self-contained base64-decoded backup script (executed with root elevation when needed)
+    let default_port = match options.target_type.as_str() {
+        "mysql" => 3306,
+        "redis" => 6379,
+        _ => 5432,
+    };
+    let port_num = options.db_port.unwrap_or(default_port);
+    let user_b64 = b64.encode(options.db_user.as_deref().unwrap_or("").trim().as_bytes());
+    let pass_b64 = b64.encode(options.db_password.as_deref().unwrap_or("").trim().as_bytes());
+    let host_b64 = b64.encode(options.db_host.as_deref().unwrap_or("").trim().as_bytes());
+    let dest_dir_b64 = b64.encode(dest_dir.trim().as_bytes());
+    let dest_file_b64 = b64.encode(dest_file.as_bytes());
+    let target_b64 = b64.encode(options.target_name.trim().as_bytes());
+    let custom_raw = options
+        .custom_command
+        .as_deref()
+        .unwrap_or("")
+        .replace("{{dest}}", "\"$SCC_DEST_FILE\"");
+    let custom_b64 = b64.encode(custom_raw.as_bytes());
 
-    // 3. Build backup command
-    let dump_cmd = match options.target_type.as_str() {
-        "postgres" => {
-            let user = options.db_user.as_deref().unwrap_or("").trim();
-            let pass = options.db_password.as_deref().unwrap_or("").trim();
-            let host = options.db_host.as_deref().unwrap_or("").trim();
-            let port = options.db_port.unwrap_or(5432);
-            let target = escape_bash(&options.target_name);
-            let dest = escape_bash(&dest_file);
-
-            format!(
-                r#"bash -c '
-set -e
-set -o pipefail
-
-DEST="{dest}"
-TARGET="{target}"
-USER="{user}"
-PASS="{pass}"
-HOST="{host}"
-PORT="{port}"
-
-run_dump() {{
-    # 1. If explicit password or remote host provided, use standard TCP/auth
-    if [ -n "$PASS" ] || [ -n "$HOST" ]; then
-        export PGPASSWORD="$PASS"
-        H_ARG=""
-        [ -n "$HOST" ] && H_ARG="-h $HOST"
-        U_ARG=""
-        [ -n "$USER" ] && U_ARG="-U $USER"
-        pg_dump $H_ARG -p "$PORT" $U_ARG "$TARGET"
-        return $?
+    let mode_body = match options.target_type.as_str() {
+        "postgres" => r#"
+run_pg_dump() {
+    if [ -n "$SCC_PASS" ] || [ -n "$SCC_HOST" ]; then
+        export PGPASSWORD="$SCC_PASS"
+        H_ARG="${SCC_HOST:-127.0.0.1}"
+        U_ARG="${SCC_USER:-postgres}"
+        pg_dump -h "$H_ARG" -p "$SCC_PORT" -U "$U_ARG" "$SCC_TARGET" 2>&1 && return 0
+        if [ -z "$SCC_HOST" ]; then
+            pg_dump -p "$SCC_PORT" -U "$U_ARG" "$SCC_TARGET" && return 0
+        fi
+        return 1
     fi
 
-    # 2. If explicit user provided (without pass/host)
-    if [ -n "$USER" ]; then
-        if [ "$(id -u)" -eq 0 ] && id -u "$USER" >/dev/null 2>&1; then
-            sudo -u "$USER" pg_dump "$TARGET"
-            return $?
-        elif pg_dump -U "$USER" "$TARGET" 2>/dev/null; then
-            return 0
+    if [ -n "$SCC_USER" ] && command -v pg_dump >/dev/null 2>&1; then
+        if id -u "$SCC_USER" >/dev/null 2>&1; then
+            if command -v sudo >/dev/null 2>&1; then
+                (cd /tmp && sudo -n -u "$SCC_USER" pg_dump -p "$SCC_PORT" "$SCC_TARGET") && return 0
+            fi
+            if [ "$(id -u)" -eq 0 ]; then
+                export SCC_PORT SCC_TARGET
+                (cd /tmp && su -s /bin/bash "$SCC_USER" -c 'pg_dump -p "$SCC_PORT" "$SCC_TARGET"') && return 0
+            fi
+        fi
+        pg_dump -p "$SCC_PORT" -U "$SCC_USER" "$SCC_TARGET" 2>/dev/null && return 0
+    fi
+
+    if command -v pg_dump >/dev/null 2>&1 && id -u postgres >/dev/null 2>&1; then
+        if command -v sudo >/dev/null 2>&1; then
+            (cd /tmp && sudo -n -u postgres pg_dump -p "$SCC_PORT" "$SCC_TARGET") && return 0
+        fi
+        if [ "$(id -u)" -eq 0 ]; then
+            export SCC_PORT SCC_TARGET
+            (cd /tmp && su -s /bin/bash postgres -c 'pg_dump -p "$SCC_PORT" "$SCC_TARGET"') && return 0
         fi
     fi
 
-    # 3. Running as root (default SSH login) -> standard Ubuntu/Debian peer auth as postgres
-    if [ "$(id -u)" -eq 0 ]; then
-        if id -u postgres >/dev/null 2>&1; then
-            sudo -u postgres pg_dump "$TARGET"
-            return $?
-        elif su - postgres -c "pg_dump \"$TARGET\"" 2>/dev/null; then
-            return 0
-        fi
+    if command -v pg_dump >/dev/null 2>&1; then
+        pg_dump -p "$SCC_PORT" "$SCC_TARGET" 2>/dev/null && return 0
     fi
 
-    # 4. Try pg_dump directly
-    if pg_dump "$TARGET" 2>/dev/null; then
-        return 0
-    fi
-
-    # 5. Check if running inside a Docker container
     if command -v docker >/dev/null 2>&1; then
-        DOCKER_PG=$(docker ps --format "{{{{.Names}}}} {{{{.Image}}}}" 2>/dev/null | grep -iE "postgres|timescale" | awk "{{print \$1}}" | head -n 1)
+        DKR="docker"
+        ! docker ps >/dev/null 2>&1 && command -v sudo >/dev/null 2>&1 && sudo -n docker ps >/dev/null 2>&1 && DKR="sudo -n docker"
+        DOCKER_PG=$($DKR ps --format '{{.Names}}\t{{.Image}}' 2>/dev/null | grep -iE 'postgres|timescale|supabase|pgvector|postgis' | cut -f1 | head -n 1)
         if [ -n "$DOCKER_PG" ]; then
-            U_NAME="${{USER:-postgres}}"
-            docker exec "$DOCKER_PG" pg_dump -U "$U_NAME" "$TARGET"
-            return $?
+            DK_ENV=$($DKR inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$DOCKER_PG" 2>/dev/null || true)
+            DK_USER="${SCC_USER:-$(printf '%s\n' "$DK_ENV" | sed -n 's/^POSTGRES_USER=//p' | head -n1)}"
+            DK_PASS=$(printf '%s\n' "$DK_ENV" | sed -n 's/^POSTGRES_PASSWORD=//p' | head -n1)
+            [ -z "$DK_USER" ] && DK_USER="postgres"
+            $DKR exec -e PGPASSWORD="$DK_PASS" "$DOCKER_PG" pg_dump -U "$DK_USER" "$SCC_TARGET" && return 0
         fi
     fi
 
-    # 6. Final direct attempt capturing stderr
-    pg_dump -U "${{USER:-postgres}}" "$TARGET"
-}}
-
-# Execute dump pipeline into compressed archive
-run_dump | gzip > "$DEST"
-
-# Verification
-if [ ! -f "$DEST" ]; then
-    echo "ERROR: Backup archive was not created on disk" >&2
-    exit 1
-fi
-
-SIZE=$(wc -c < "$DEST" | tr -d " ")
-if [ "$SIZE" -le 40 ]; then
-    rm -f "$DEST"
-    echo "ERROR: PostgreSQL dump produced 0 data bytes (empty backup). Please check that database \"$TARGET\" exists and is accessible." >&2
-    exit 1
-fi
-echo "SUCCESS:$SIZE"
-'"#
-            )
-        },
-        "mysql" => {
-            let user = options.db_user.as_deref().unwrap_or("").trim();
-            let pass = options.db_password.as_deref().unwrap_or("").trim();
-            let host = options.db_host.as_deref().unwrap_or("").trim();
-            let port = options.db_port.unwrap_or(3306);
-            let target = escape_bash(&options.target_name);
-            let dest = escape_bash(&dest_file);
-
-            format!(
-                r#"bash -c '
-set -e
-set -o pipefail
-
-DEST="{dest}"
-TARGET="{target}"
-USER="{user}"
-PASS="{pass}"
-HOST="{host}"
-PORT="{port}"
-
-run_dump() {{
-    if [ -n "$PASS" ]; then
-        MYSQL_PWD="$PASS" mysqldump -u "${{USER:-root}}" ${{HOST:+-h "$HOST"}} -P "$PORT" "$TARGET"
-        return $?
-    fi
-
-    if [ -f /etc/mysql/debian.cnf ]; then
-        mysqldump --defaults-file=/etc/mysql/debian.cnf "$TARGET"
-        return $?
-    fi
-
-    if [ "$(id -u)" -eq 0 ]; then
-        if sudo mysqldump "$TARGET" 2>/dev/null; then
-            return 0
+    pg_dump -p "$SCC_PORT" -U "${SCC_USER:-postgres}" "$SCC_TARGET"
+}
+run_pg_dump | gzip > "$SCC_DEST_FILE"
+"#,
+        "mysql" => r#"
+run_mysql_dump() {
+    DUMP_BIN=$(command -v mysqldump || command -v mariadb-dump || true)
+    if [ -n "$SCC_PASS" ] || [ -n "$SCC_HOST" ]; then
+        export MYSQL_PWD="$SCC_PASS"
+        U_ARG="${SCC_USER:-root}"
+        if [ -n "$DUMP_BIN" ]; then
+            "$DUMP_BIN" -u "$U_ARG" ${SCC_HOST:+-h "$SCC_HOST"} -P "$SCC_PORT" "$SCC_TARGET" && return 0
+            [ -z "$SCC_HOST" ] && "$DUMP_BIN" -u "$U_ARG" -h 127.0.0.1 -P "$SCC_PORT" "$SCC_TARGET" && return 0
         fi
     fi
-
+    if [ -n "$DUMP_BIN" ]; then
+        if [ -r /etc/mysql/debian.cnf ]; then
+            "$DUMP_BIN" --defaults-file=/etc/mysql/debian.cnf "$SCC_TARGET" && return 0
+        fi
+        if command -v sudo >/dev/null 2>&1; then
+            sudo -n "$DUMP_BIN" --defaults-file=/etc/mysql/debian.cnf "$SCC_TARGET" 2>/dev/null && return 0
+            sudo -n "$DUMP_BIN" -P "$SCC_PORT" "$SCC_TARGET" 2>/dev/null && return 0
+        fi
+        "$DUMP_BIN" -u "${SCC_USER:-root}" -P "$SCC_PORT" "$SCC_TARGET" 2>/dev/null && return 0
+    fi
     if command -v docker >/dev/null 2>&1; then
-        DOCKER_MYSQL=$(docker ps --format "{{{{.Names}}}} {{{{.Image}}}}" 2>/dev/null | grep -iE "mysql|mariadb" | awk "{{print \$1}}" | head -n 1)
-        if [ -n "$DOCKER_MYSQL" ]; then
-            docker exec "$DOCKER_MYSQL" mysqldump -u "${{USER:-root}}" "$TARGET"
-            return $?
+        DKR="docker"
+        ! docker ps >/dev/null 2>&1 && command -v sudo >/dev/null 2>&1 && sudo -n docker ps >/dev/null 2>&1 && DKR="sudo -n docker"
+        DOCKER_MY=$($DKR ps --format '{{.Names}}\t{{.Image}}' 2>/dev/null | grep -iE 'mysql|mariadb' | cut -f1 | head -n 1)
+        if [ -n "$DOCKER_MY" ]; then
+            DK_ENV=$($DKR inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$DOCKER_MY" 2>/dev/null || true)
+            DK_PASS="${SCC_PASS:-$(printf '%s\n' "$DK_ENV" | sed -n -e 's/^MYSQL_ROOT_PASSWORD=//p' -e 's/^MARIADB_ROOT_PASSWORD=//p' | head -n1)}"
+            DK_USER="root"
+            if [ -z "$DK_PASS" ]; then
+                DK_PASS=$(printf '%s\n' "$DK_ENV" | sed -n -e 's/^MYSQL_PASSWORD=//p' -e 's/^MARIADB_PASSWORD=//p' | head -n1)
+                ALT_U=$(printf '%s\n' "$DK_ENV" | sed -n -e 's/^MYSQL_USER=//p' -e 's/^MARIADB_USER=//p' | head -n1)
+                [ -n "$ALT_U" ] && DK_USER="$ALT_U"
+            fi
+            [ -n "$SCC_USER" ] && DK_USER="$SCC_USER"
+            $DKR exec -e MYSQL_PWD="$DK_PASS" "$DOCKER_MY" sh -c 'BIN=$(command -v mysqldump || command -v mariadb-dump); "$BIN" -u "$1" "$2"' _ "$DK_USER" "$SCC_TARGET" && return 0
         fi
     fi
-
-    mysqldump -u "${{USER:-root}}" "$TARGET"
-}}
-
-run_dump | gzip > "$DEST"
-
-if [ ! -f "$DEST" ]; then
-    echo "ERROR: Backup archive was not created on disk" >&2
-    exit 1
+    "${DUMP_BIN:-mysqldump}" -u "${SCC_USER:-root}" -P "$SCC_PORT" "$SCC_TARGET"
+}
+run_mysql_dump | gzip > "$SCC_DEST_FILE"
+"#,
+        "redis" => r#"
+REDIS_BIN=$(command -v redis-cli || command -v valkey-cli || true)
+H_ARG=""
+[ -n "$SCC_HOST" ] && H_ARG="-h $SCC_HOST"
+if [ -n "$SCC_PASS" ]; then
+    export REDISCLI_AUTH="$SCC_PASS"
+else
+    for CF in /etc/redis/redis.conf /etc/redis.conf /etc/valkey/valkey.conf /etc/redis/valkey.conf; do
+        if [ -r "$CF" ]; then
+            CONF_PW=$(grep -E '^[[:space:]]*requirepass[[:space:]]+' "$CF" 2>/dev/null | head -n1 | awk '{print $2}' | tr -d '"' | tr -d "'")
+            if [ -n "$CONF_PW" ]; then
+                export REDISCLI_AUTH="$CONF_PW"
+                break
+            fi
+        fi
+    done
 fi
-
-SIZE=$(wc -c < "$DEST" | tr -d " ")
-if [ "$SIZE" -le 40 ]; then
-    rm -f "$DEST"
-    echo "ERROR: MySQL dump produced 0 data bytes (empty backup). Please check that database \"$TARGET\" exists." >&2
-    exit 1
-fi
-echo "SUCCESS:$SIZE"
-'"#
-            )
-        },
-        "redis" => {
-            let dest = escape_bash(&dest_file);
-            format!(
-                r#"bash -c '
-set -e
-redis-cli bgsave 2>/dev/null || true
+[ -n "$REDIS_BIN" ] && "$REDIS_BIN" $H_ARG -p "$SCC_PORT" --no-auth-warning bgsave >/dev/null 2>&1 || true
 sleep 2
 RDB_FILE=""
-if [ -f /var/lib/redis/dump.rdb ]; then
-    RDB_FILE="/var/lib/redis/dump.rdb"
-elif [ -f /var/lib/redis/6379/dump.rdb ]; then
-    RDB_FILE="/var/lib/redis/6379/dump.rdb"
-fi
-
+for CAND in /var/lib/redis/dump.rdb /var/lib/redis/6379/dump.rdb /var/lib/valkey/dump.rdb; do
+    if [ -f "$CAND" ]; then
+        RDB_FILE="$CAND"
+        break
+    fi
+done
 if [ -n "$RDB_FILE" ]; then
-    cp "$RDB_FILE" "{dest}"
+    cp "$RDB_FILE" "$SCC_DEST_FILE"
 elif command -v docker >/dev/null 2>&1; then
-    DOCKER_REDIS=$(docker ps --format "{{{{.Names}}}} {{{{.Image}}}}" 2>/dev/null | grep -iE "redis" | awk "{{print \$1}}" | head -n 1)
-    if [ -n "$DOCKER_REDIS" ]; then
-        docker exec "$DOCKER_REDIS" redis-cli bgsave 2>/dev/null || true
+    DKR="docker"
+    ! docker ps >/dev/null 2>&1 && command -v sudo >/dev/null 2>&1 && sudo -n docker ps >/dev/null 2>&1 && DKR="sudo -n docker"
+    DOCKER_RD=$($DKR ps --format '{{.Names}}\t{{.Image}}' 2>/dev/null | grep -iE 'redis|valkey|keydb' | cut -f1 | head -n 1)
+    if [ -n "$DOCKER_RD" ]; then
+        DK_PW="${SCC_PASS:-$($DKR inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$DOCKER_RD" 2>/dev/null | sed -n 's/^REDIS_PASSWORD=//p' | head -n1)}"
+        $DKR exec -e REDISCLI_AUTH="$DK_PW" "$DOCKER_RD" sh -c 'BIN=$(command -v redis-cli || command -v valkey-cli); "$BIN" --no-auth-warning bgsave' >/dev/null 2>&1 || true
         sleep 2
-        docker cp "$DOCKER_REDIS:/data/dump.rdb" "{dest}" 2>/dev/null || docker cp "$DOCKER_REDIS:/var/lib/redis/dump.rdb" "{dest}"
+        $DKR cp "$DOCKER_RD:/data/dump.rdb" "$SCC_DEST_FILE" 2>/dev/null || $DKR cp "$DOCKER_RD:/var/lib/redis/dump.rdb" "$SCC_DEST_FILE"
     fi
 fi
-
-if [ ! -f "{dest}" ] || [ "$(wc -c < "{dest}" | tr -d " ")" -le 10 ]; then
+if [ ! -f "$SCC_DEST_FILE" ] || [ "$(wc -c < "$SCC_DEST_FILE" | tr -d ' ')" -le 10 ]; then
     echo "ERROR: Redis dump.rdb could not be located or copied" >&2
     exit 1
 fi
-'"#
-            )
-        },
-        "directory" => {
-            let target = escape_bash(&options.target_name);
-            let dest = escape_bash(&dest_file);
-            format!(
-                r#"bash -c '
-set -e
-set -o pipefail
-if [ ! -d "{target}" ]; then
-    echo "ERROR: Directory \"{target}\" does not exist" >&2
+"#,
+        "directory" => r#"
+if [ ! -d "$SCC_TARGET" ]; then
+    echo "ERROR: Directory \"$SCC_TARGET\" does not exist or is inaccessible" >&2
     exit 1
 fi
-tar -czf "{dest}" -C "$(dirname "{target}")" "$(basename "{target}")"
-SIZE=$(wc -c < "{dest}" 2>/dev/null | tr -d " ")
-if [ ! -f "{dest}" ] || [ "$SIZE" -le 40 ]; then
-    rm -f "{dest}"
-    echo "ERROR: Directory archive produced 0 bytes" >&2
-    exit 1
+tar -czf "$SCC_DEST_FILE" -C "$(dirname "$SCC_TARGET")" "$(basename "$SCC_TARGET")"
+"#,
+        "custom" => r#"
+if [ -n "$SCC_CUSTOM_CMD" ]; then
+    eval "$SCC_CUSTOM_CMD"
+else
+    tar -czf "$SCC_DEST_FILE" "$SCC_TARGET"
 fi
-'"#
-            )
-        },
-        "custom" => {
-            if let Some(ref custom) = options.custom_command {
-                custom.replace("{{dest}}", &dest_file)
-            } else {
-                format!("tar -czf \"{}\" \"{}\"", dest_file, options.target_name)
-            }
-        },
-        _ => format!("tar -czf \"{}\" \"{}\"", dest_file, options.target_name),
+"#,
+        _ => r#"
+tar -czf "$SCC_DEST_FILE" "$SCC_TARGET"
+"#,
     };
 
-    let exec_res = exec_ssh_command_full(&mut session, &dump_cmd, Duration::from_secs(300)).await;
+    let mut dump_script = format!(
+        r#"set -e
+set -o pipefail
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+SCC_USER=$(printf '%s' '{user_b64}' | base64 -d)
+SCC_PASS=$(printf '%s' '{pass_b64}' | base64 -d)
+SCC_HOST=$(printf '%s' '{host_b64}' | base64 -d)
+SCC_PORT='{port_num}'
+SCC_DEST_DIR=$(printf '%s' '{dest_dir_b64}' | base64 -d)
+SCC_DEST_FILE=$(printf '%s' '{dest_file_b64}' | base64 -d)
+SCC_TARGET=$(printf '%s' '{target_b64}' | base64 -d)
+SCC_CUSTOM_CMD=$(printf '%s' '{custom_b64}' | base64 -d)
+
+mkdir -p "$SCC_DEST_DIR"
+{mode_body}
+if [ ! -f "$SCC_DEST_FILE" ]; then
+    echo "ERROR: Backup archive was not created on disk" >&2
+    exit 1
+fi
+SIZE=$(stat -c %s "$SCC_DEST_FILE" 2>/dev/null || stat -f %z "$SCC_DEST_FILE" 2>/dev/null || wc -c < "$SCC_DEST_FILE" | tr -d " ")
+if [ -z "$SIZE" ] || [ "$SIZE" -le 40 ]; then
+    rm -f "$SCC_DEST_FILE"
+    echo "ERROR: Backup produced 0 data bytes (empty archive). Verify target \"$SCC_TARGET\" exists and is accessible." >&2
+    exit 1
+fi
+echo "SCC_SIZE:$SIZE"
+"#
+    );
+
+    let exec_res = exec_privileged_bash(&mut session, &sudo, &dump_script, Duration::from_secs(300)).await;
+    dump_script.zeroize();
 
     // 4. Determine file size & validate outcome
     let mut size_bytes = None;
@@ -457,27 +462,38 @@ fi
         Ok(out) => {
             if out.exit_status.unwrap_or(0) != 0 {
                 status = "failed";
-                let err = if !out.stderr.trim().is_empty() {
-                    out.stderr.trim().to_string()
-                } else if !out.stdout.trim().is_empty() {
-                    out.stdout.trim().to_string()
-                } else {
+                let combined = out.combined();
+                let sanitized = sanitize_backup_error(&combined, &sudo, Some(&pass_for_redact));
+                error_detail = Some(if sanitized.is_empty() {
                     format!("Command exited with non-zero exit status {:?}", out.exit_status)
-                };
-                error_detail = Some(err);
+                } else {
+                    sanitized
+                });
             } else {
-                let size_check_cmd = format!(
-                    "stat -c %s \"{}\" 2>/dev/null || stat -f %z \"{}\" 2>/dev/null || wc -c < \"{}\"",
-                    dest_file, dest_file, dest_file
-                );
-                if let Ok(size_out) = exec_ssh_command_full(&mut session, &size_check_cmd, Duration::from_secs(10)).await {
-                    if let Ok(bytes) = size_out.stdout.trim().parse::<i64>() {
-                        if bytes > 40 {
-                            size_bytes = Some(bytes);
-                        } else {
-                            status = "failed";
-                            error_detail = Some("Backup file is empty (<= 40 bytes)".into());
-                            let _ = exec_ssh_command(&mut session, &format!("rm -f \"{}\"", dest_file)).await;
+                for line in out.stdout.lines() {
+                    if let Some(val) = line.trim().strip_prefix("SCC_SIZE:") {
+                        if let Ok(bytes) = val.trim().parse::<i64>() {
+                            if bytes > 40 {
+                                size_bytes = Some(bytes);
+                            }
+                        }
+                    }
+                }
+                if size_bytes.is_none() {
+                    let check_cmd = format!(
+                        "DEST=$(printf '%s' '{}' | base64 -d); stat -c %s \"$DEST\" 2>/dev/null || stat -f %z \"$DEST\" 2>/dev/null || wc -c < \"$DEST\"",
+                        b64.encode(dest_file.as_bytes())
+                    );
+                    if let Ok(size_out) = exec_privileged_bash(&mut session, &sudo, &check_cmd, Duration::from_secs(10)).await {
+                        if let Ok(bytes) = size_out.stdout.trim().parse::<i64>() {
+                            if bytes > 40 {
+                                size_bytes = Some(bytes);
+                            } else {
+                                status = "failed";
+                                error_detail = Some("Backup file is empty (<= 40 bytes)".into());
+                                let rm_cmd = format!("rm -f \"$(printf '%s' '{}' | base64 -d)\"", b64.encode(dest_file.as_bytes()));
+                                let _ = exec_privileged_bash(&mut session, &sudo, &rm_cmd, Duration::from_secs(10)).await;
+                            }
                         }
                     }
                 }
@@ -485,9 +501,10 @@ fi
         }
         Err(e) => {
             status = "failed";
-            error_detail = Some(e.to_string());
+            error_detail = Some(sanitize_backup_error(&e.to_string(), &sudo, Some(&pass_for_redact)));
         }
     }
+    pass_for_redact.zeroize();
 
     let now_iso = chrono::Utc::now().to_rfc3339();
 
@@ -562,58 +579,96 @@ pub async fn restore_backup(
     };
 
     // 2. Acquire SSH Session
+    let sudo = resolve_sudo_context(&state.db, &server_id)?;
     let session_arc = state.session_manager
         .get_or_connect(server_id.clone(), state.db.clone(), app_handle.clone())
         .await?;
     let mut session = session_arc.lock().await;
 
-    // 3. Build restore command
-    let restore_cmd = if destination.ends_with(".sql.gz") {
-        let escaped_dest = escape_bash(&destination);
-        let escaped_target = escape_bash(&target);
+    // 3. Build restore script (base64-safe, executed via sudo if non-root)
+    let dest_b64 = b64.encode(destination.as_bytes());
+    let target_b64 = b64.encode(target.as_bytes());
+    let restore_body = if destination.ends_with(".sql.gz") {
         if destination.contains("pg_") {
-            format!(
-                r#"bash -c '
-set -e
-set -o pipefail
-DEST="{escaped_dest}"
-TARGET="{escaped_target}"
-
-if [ "$(id -u)" -eq 0 ] && id -u postgres >/dev/null 2>&1; then
-    gunzip -c "$DEST" | sudo -u postgres psql "$TARGET"
-elif command -v docker >/dev/null 2>&1 && [ -n "$(docker ps --format "{{{{.Names}}}} {{{{.Image}}}}" 2>/dev/null | grep -iE "postgres|timescale" | awk "{{print \$1}}" | head -n 1)" ]; then
-    D_PG=$(docker ps --format "{{{{.Names}}}} {{{{.Image}}}}" 2>/dev/null | grep -iE "postgres|timescale" | awk "{{print \$1}}" | head -n 1)
-    gunzip -c "$DEST" | docker exec -i "$D_PG" psql -U postgres "$TARGET"
+            r#"
+if command -v sudo >/dev/null 2>&1 && id -u postgres >/dev/null 2>&1; then
+    gunzip -c "$SCC_DEST" | sudo -n -u postgres psql "$SCC_TARGET"
+elif [ "$(id -u)" -eq 0 ] && id -u postgres >/dev/null 2>&1; then
+    gunzip -c "$SCC_DEST" | su -s /bin/bash postgres -c "psql \"$SCC_TARGET\""
+elif command -v docker >/dev/null 2>&1 && [ -n "$(docker ps --format '{{.Names}}\t{{.Image}}' 2>/dev/null | grep -iE 'postgres|timescale|supabase|pgvector|postgis' | cut -f1 | head -n 1)" ]; then
+    D_PG=$(docker ps --format '{{.Names}}\t{{.Image}}' 2>/dev/null | grep -iE 'postgres|timescale|supabase|pgvector|postgis' | cut -f1 | head -n 1)
+    DK_ENV=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$D_PG" 2>/dev/null || true)
+    DK_USER=$(printf '%s\n' "$DK_ENV" | sed -n 's/^POSTGRES_USER=//p' | head -n1)
+    DK_PASS=$(printf '%s\n' "$DK_ENV" | sed -n 's/^POSTGRES_PASSWORD=//p' | head -n1)
+    gunzip -c "$SCC_DEST" | docker exec -i -e PGPASSWORD="$DK_PASS" "$D_PG" psql -U "${DK_USER:-postgres}" "$SCC_TARGET"
 else
-    gunzip -c "$DEST" | (psql -U postgres "$TARGET" 2>/dev/null || psql "$TARGET")
+    gunzip -c "$SCC_DEST" | (psql -U postgres "$SCC_TARGET" 2>/dev/null || psql "$SCC_TARGET")
 fi
-'"#
-            )
+"#
         } else {
-            format!(
-                r#"bash -c '
-set -e
-set -o pipefail
-DEST="{escaped_dest}"
-TARGET="{escaped_target}"
-
-if [ -f /etc/mysql/debian.cnf ]; then
-    gunzip -c "$DEST" | mysql --defaults-file=/etc/mysql/debian.cnf "$TARGET"
-elif [ "$(id -u)" -eq 0 ]; then
-    gunzip -c "$DEST" | (sudo mysql "$TARGET" 2>/dev/null || mysql -u root "$TARGET")
+            r#"
+MYSQL_BIN=$(command -v mysql || command -v mariadb || true)
+if [ -r /etc/mysql/debian.cnf ] && [ -n "$MYSQL_BIN" ]; then
+    gunzip -c "$SCC_DEST" | "$MYSQL_BIN" --defaults-file=/etc/mysql/debian.cnf "$SCC_TARGET"
+elif command -v docker >/dev/null 2>&1 && [ -n "$(docker ps --format '{{.Names}}\t{{.Image}}' 2>/dev/null | grep -iE 'mysql|mariadb' | cut -f1 | head -n 1)" ]; then
+    D_MY=$(docker ps --format '{{.Names}}\t{{.Image}}' 2>/dev/null | grep -iE 'mysql|mariadb' | cut -f1 | head -n 1)
+    DK_ENV=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$D_MY" 2>/dev/null || true)
+    DK_PASS=$(printf '%s\n' "$DK_ENV" | sed -n -e 's/^MYSQL_ROOT_PASSWORD=//p' -e 's/^MARIADB_ROOT_PASSWORD=//p' | head -n1)
+    gunzip -c "$SCC_DEST" | docker exec -i -e MYSQL_PWD="$DK_PASS" "$D_MY" sh -c 'BIN=$(command -v mysql || command -v mariadb); "$BIN" -u root "$1"' _ "$SCC_TARGET"
+elif [ -n "$MYSQL_BIN" ]; then
+    gunzip -c "$SCC_DEST" | ("$MYSQL_BIN" -u root "$SCC_TARGET" 2>/dev/null || "$MYSQL_BIN" "$SCC_TARGET")
 else
-    gunzip -c "$DEST" | mysql "$TARGET"
+    echo "mysql/mariadb client not found" >&2
+    exit 1
 fi
-'"#
-            )
+"#
         }
     } else if destination.ends_with(".rdb") {
-        format!("sudo systemctl stop redis && cp \"{}\" /var/lib/redis/dump.rdb && sudo systemctl start redis", destination)
+        r#"
+SVC=$(systemctl list-unit-files --type=service 2>/dev/null | awk '/^(redis|valkey).*\.service/{print $1; exit}')
+[ -z "$SVC" ] && SVC="redis-server"
+systemctl stop "$SVC" 2>/dev/null || true
+if [ -d /var/lib/redis ]; then
+    cp "$SCC_DEST" /var/lib/redis/dump.rdb
+    chown redis:redis /var/lib/redis/dump.rdb 2>/dev/null || true
+elif [ -d /var/lib/valkey ]; then
+    cp "$SCC_DEST" /var/lib/valkey/dump.rdb
+    chown valkey:valkey /var/lib/valkey/dump.rdb 2>/dev/null || true
+else
+    echo "Redis data directory not found" >&2
+    exit 1
+fi
+systemctl start "$SVC" 2>/dev/null || true
+"#
     } else {
-        format!("tar -xzf \"{}\" -C /", destination)
+        r#"tar -xzf "$SCC_DEST" -C /"#
     };
 
-    let result = exec_ssh_command(&mut session, &restore_cmd).await;
+    let restore_script = format!(
+        r#"set -e
+set -o pipefail
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+SCC_DEST=$(printf '%s' '{dest_b64}' | base64 -d)
+SCC_TARGET=$(printf '%s' '{target_b64}' | base64 -d)
+{restore_body}
+"#
+    );
+
+    let exec_res = exec_privileged_bash(&mut session, &sudo, &restore_script, Duration::from_secs(300)).await;
+    drop(session);
+
+    let result: CommandResult<()> = match exec_res {
+        Ok(out) if out.exit_status.unwrap_or(0) == 0 => Ok(()),
+        Ok(out) => {
+            let msg = sudo.sanitize_text(&out.combined());
+            Err(CommandError::Internal(if msg.trim().is_empty() {
+                format!("Restore exited with status {:?}", out.exit_status)
+            } else {
+                msg.trim().to_string()
+            }))
+        }
+        Err(e) => Err(e),
+    };
 
     // 4. Audit
     {
@@ -628,7 +683,7 @@ fi
         });
     }
 
-    result.map(|_| ())
+    result
 }
 
 #[tauri::command]
@@ -647,10 +702,12 @@ pub async fn delete_backup(
     };
 
     if let Some(dest_file) = destination {
-        if let Ok(session_arc) = state.session_manager.get_or_connect(server_id.clone(), state.db.clone(), app_handle.clone()).await {
-            let mut session = session_arc.lock().await;
-            let rm_cmd = format!("rm -f \"{}\"", dest_file);
-            let _ = exec_ssh_command(&mut session, &rm_cmd).await;
+        if let Ok(sudo) = resolve_sudo_context(&state.db, &server_id) {
+            if let Ok(session_arc) = state.session_manager.get_or_connect(server_id.clone(), state.db.clone(), app_handle.clone()).await {
+                let mut session = session_arc.lock().await;
+                let rm_script = format!("rm -f \"$(printf '%s' '{}' | base64 -d)\"", b64.encode(dest_file.as_bytes()));
+                let _ = exec_privileged_bash(&mut session, &sudo, &rm_script, Duration::from_secs(15)).await;
+            }
         }
     }
 
@@ -709,48 +766,28 @@ pub async fn download_backup(
 
     let local_file_path = local_dir.join(filename);
 
-    // 3. Acquire pooled SSH session
+    // 3. Resolve sudo context & acquire pooled SSH session
+    let sudo = resolve_sudo_context(&state.db, &server_id)?;
     let session_arc = state.session_manager
         .get_or_connect(server_id.clone(), state.db.clone(), app_handle.clone())
         .await?;
 
-    // 4. Stream remote file via cat command
+    // 4. Stream remote file cleanly (elevates via sudo only if needed)
     let mut file = tokio::fs::File::create(&local_file_path).await
         .map_err(|e| CommandError::Internal(format!("Failed to create local file {:?}: {}", local_file_path, e)))?;
 
-    let mut bytes_written: u64 = 0;
-    {
-        let session = session_arc.lock().await;
-        let mut channel = session.channel_open_session().await
-            .map_err(|e| CommandError::Internal(format!("Failed to open SSH channel: {}", e)))?;
+    let stream_res = {
+        let mut session = session_arc.lock().await;
+        stream_privileged_file(&mut session, &sudo, &destination, &mut file, Duration::from_secs(300)).await
+    };
 
-        let cat_cmd = format!("cat \"{}\"", destination);
-        channel.exec(true, cat_cmd).await
-            .map_err(|e| CommandError::Internal(format!("Failed to stream file over SSH: {}", e)))?;
-
-        loop {
-            match channel.wait().await {
-                Some(ChannelMsg::Data { ref data }) => {
-                    file.write_all(data).await
-                        .map_err(|e| CommandError::Internal(format!("Failed writing to local file: {}", e)))?;
-                    bytes_written += data.len() as u64;
-                }
-                Some(ChannelMsg::ExtendedData { ref data, .. }) => {
-                    let err_str = String::from_utf8_lossy(data);
-                    if !err_str.trim().is_empty() {
-                        eprintln!("Download backup remote stderr: {}", err_str);
-                    }
-                }
-                Some(ChannelMsg::Eof) | Some(ChannelMsg::Close) | None => {
-                    break;
-                }
-                _ => {}
-            }
+    let bytes_written = match stream_res {
+        Ok(b) => b,
+        Err(e) => {
+            let _ = tokio::fs::remove_file(&local_file_path).await;
+            return Err(e);
         }
-        let _ = channel.close().await;
-    }
-    file.flush().await
-        .map_err(|e| CommandError::Internal(format!("Failed to flush downloaded file: {}", e)))?;
+    };
 
     // 5. Audit log
     {
@@ -775,7 +812,7 @@ pub async fn download_backup(
 // Backup Schedules (Server-Side Native Cron Jobs) & Cloud Storage Integration
 // ─────────────────────────────────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct BackupSchedule {
     pub id: String,
     pub server_id: String,
@@ -802,6 +839,25 @@ pub struct BackupSchedule {
     pub last_status: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+}
+
+impl fmt::Debug for BackupSchedule {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BackupSchedule")
+            .field("id", &self.id)
+            .field("server_id", &self.server_id)
+            .field("name", &self.name)
+            .field("target_type", &self.target_type)
+            .field("target_name", &self.target_name)
+            .field("cron_expression", &self.cron_expression)
+            .field("destination_dir", &self.destination_dir)
+            .field("db_user", &self.db_user)
+            .field("db_password", &self.db_password.as_ref().map(|_| "***REDACTED***"))
+            .field("storage_provider", &self.storage_provider)
+            .field("storage_config", &self.storage_config.as_ref().map(|_| "***REDACTED***"))
+            .field("is_active", &self.is_active)
+            .finish()
+    }
 }
 
 fn map_backup_schedule_row(r: &rusqlite::Row) -> rusqlite::Result<BackupSchedule> {
@@ -867,7 +923,7 @@ fn fetch_backup_schedule_by_id(
     .map_err(|_| CommandError::NotFound(format!("Backup schedule {} not found", schedule_id)))
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 pub struct CreateBackupScheduleOptions {
     pub server_id: Option<String>,
     pub name: String,
@@ -885,6 +941,22 @@ pub struct CreateBackupScheduleOptions {
     pub storage_config: Option<String>,
     pub cloud_provider: Option<String>,
     pub cloud_config_id: Option<String>,
+}
+
+impl fmt::Debug for CreateBackupScheduleOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CreateBackupScheduleOptions")
+            .field("server_id", &self.server_id)
+            .field("name", &self.name)
+            .field("target_type", &self.target_type)
+            .field("target_name", &self.target_name)
+            .field("cron_expression", &self.cron_expression)
+            .field("destination_dir", &self.destination_dir)
+            .field("db_user", &self.db_user)
+            .field("db_password", &self.db_password.as_ref().map(|_| "***REDACTED***"))
+            .field("storage_provider", &self.storage_provider)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -968,38 +1040,44 @@ fn generate_cron_backup_script(
         return $?
     fi
     if [ -n "{u}" ]; then
+        if id -u "{u}" >/dev/null 2>&1 && command -v sudo >/dev/null 2>&1; then
+            (cd /tmp && sudo -n -u "{u}" pg_dump -p "{pt}" "{target_name}") && return 0
+        fi
         if [ "$(id -u)" -eq 0 ] && id -u "{u}" >/dev/null 2>&1; then
-            sudo -u "{u}" pg_dump "{target_name}"
-            return $?
-        elif pg_dump -U "{u}" "{target_name}" 2>/dev/null; then
+            (cd /tmp && su -s /bin/bash "{u}" -c "pg_dump -p \"{pt}\" \"{target_name}\"") && return 0
+        elif pg_dump -p "{pt}" -U "{u}" "{target_name}" 2>/dev/null; then
             return 0
         fi
     fi
-    if [ "$(id -u)" -eq 0 ]; then
-        if id -u postgres >/dev/null 2>&1; then
-            sudo -u postgres pg_dump "{target_name}"
-            return $?
-        elif su - postgres -c "pg_dump \"{target_name}\"" 2>/dev/null; then
-            return 0
+    if id -u postgres >/dev/null 2>&1; then
+        if command -v sudo >/dev/null 2>&1; then
+            (cd /tmp && sudo -n -u postgres pg_dump -p "{pt}" "{target_name}") && return 0
+        fi
+        if [ "$(id -u)" -eq 0 ]; then
+            (cd /tmp && su -s /bin/bash postgres -c "pg_dump -p \"{pt}\" \"{target_name}\"") && return 0
         fi
     fi
-    if pg_dump "{target_name}" 2>/dev/null; then
+    if pg_dump -p "{pt}" "{target_name}" 2>/dev/null; then
         return 0
     fi
     if command -v docker >/dev/null 2>&1; then
-        DOCKER_PG=$(docker ps --format "{{{{.Names}}}} {{{{.Image}}}}" 2>/dev/null | grep -iE "postgres|timescale" | awk '{{print $1}}' | head -n 1)
+        DOCKER_PG=$(docker ps --format "{{{{.Names}}}}\t{{{{.Image}}}}" 2>/dev/null | grep -iE "postgres|timescale|supabase|pgvector|postgis" | cut -f1 | head -n 1)
         if [ -n "$DOCKER_PG" ]; then
-            docker exec "$DOCKER_PG" pg_dump -U "{u_fallback}" "{target_name}"
-            return $?
+            DK_ENV=$(docker inspect -f '{{{{range .Config.Env}}}}{{{{println .}}}}{{{{end}}}}' "$DOCKER_PG" 2>/dev/null || true)
+            DK_U="{u}"
+            [ -z "$DK_U" ] && DK_U=$(printf '%s\n' "$DK_ENV" | sed -n 's/^POSTGRES_USER=//p' | head -n1)
+            [ -z "$DK_U" ] && DK_U="postgres"
+            DK_PW=$(printf '%s\n' "$DK_ENV" | sed -n 's/^POSTGRES_PASSWORD=//p' | head -n1)
+            docker exec -e PGPASSWORD="$DK_PW" "$DOCKER_PG" pg_dump -U "$DK_U" "{target_name}" && return 0
         fi
     fi
-    pg_dump -U "{u_fallback}" "{target_name}"
+    pg_dump -p "{pt}" -U "{u_fallback}" "{target_name}"
 }}
 run_dump | gzip > "$DEST_FILE""#,
                 p = escape_bash(p),
                 h = escape_bash(h),
-                h_arg = if !h.is_empty() { format!("-h \"{}\"", escape_bash(h)) } else { "".into() },
-                u_arg = if !u.is_empty() { format!("-U \"{}\"", escape_bash(u)) } else { "".into() },
+                h_arg = if !h.is_empty() { format!("-h \"{}\"", escape_bash(h)) } else { "-h 127.0.0.1".into() },
+                u_arg = if !u.is_empty() { format!("-U \"{}\"", escape_bash(u)) } else { "-U postgres".into() },
                 pt = pt,
                 target_name = escape_bash(target_name),
                 u = escape_bash(u),
@@ -1013,52 +1091,62 @@ run_dump | gzip > "$DEST_FILE""#,
             let pt = db_port.unwrap_or(3306);
             format!(
                 r#"run_dump() {{
-    if [ -n "{p}" ]; then
-        MYSQL_PWD="{p}" mysqldump -u "{u_fallback}" {h_arg} -P "{pt}" "{target_name}"
+    DUMP_BIN=$(command -v mysqldump || command -v mariadb-dump || true)
+    if [ -n "{p}" ] || [ -n "{h}" ]; then
+        MYSQL_PWD="{p}" "$DUMP_BIN" -u "{u_fallback}" {h_arg} -P "{pt}" "{target_name}"
         return $?
     fi
-    if [ -f /etc/mysql/debian.cnf ]; then
-        mysqldump --defaults-file=/etc/mysql/debian.cnf "{target_name}"
-        return $?
+    if [ -r /etc/mysql/debian.cnf ] && [ -n "$DUMP_BIN" ]; then
+        "$DUMP_BIN" --defaults-file=/etc/mysql/debian.cnf "{target_name}" && return 0
     fi
-    if [ "$(id -u)" -eq 0 ]; then
-        if sudo mysqldump "{target_name}" 2>/dev/null; then
-            return 0
-        fi
+    if command -v sudo >/dev/null 2>&1 && [ -n "$DUMP_BIN" ]; then
+        sudo -n "$DUMP_BIN" --defaults-file=/etc/mysql/debian.cnf "{target_name}" 2>/dev/null && return 0
+        sudo -n "$DUMP_BIN" -P "{pt}" "{target_name}" 2>/dev/null && return 0
     fi
     if command -v docker >/dev/null 2>&1; then
-        DOCKER_MYSQL=$(docker ps --format "{{{{.Names}}}} {{{{.Image}}}}" 2>/dev/null | grep -iE "mysql|mariadb" | awk '{{print $1}}' | head -n 1)
+        DOCKER_MYSQL=$(docker ps --format "{{{{.Names}}}}\t{{{{.Image}}}}" 2>/dev/null | grep -iE "mysql|mariadb" | cut -f1 | head -n 1)
         if [ -n "$DOCKER_MYSQL" ]; then
-            docker exec "$DOCKER_MYSQL" mysqldump -u "{u_fallback}" "{target_name}"
-            return $?
+            DK_ENV=$(docker inspect -f '{{{{range .Config.Env}}}}{{{{println .}}}}{{{{end}}}}' "$DOCKER_MYSQL" 2>/dev/null || true)
+            DK_PW=$(printf '%s\n' "$DK_ENV" | sed -n -e 's/^MYSQL_ROOT_PASSWORD=//p' -e 's/^MARIADB_ROOT_PASSWORD=//p' | head -n1)
+            docker exec -e MYSQL_PWD="$DK_PW" "$DOCKER_MYSQL" sh -c 'BIN=$(command -v mysqldump || command -v mariadb-dump); "$BIN" -u "$1" "$2"' _ "{u_fallback}" "{target_name}" && return 0
         fi
     fi
-    mysqldump -u "{u_fallback}" "{target_name}"
+    "${{DUMP_BIN:-mysqldump}}" -u "{u_fallback}" -P "{pt}" "{target_name}"
 }}
 run_dump | gzip > "$DEST_FILE""#,
                 p = escape_bash(p),
+                h = escape_bash(h),
                 u_fallback = if !u.is_empty() { escape_bash(u) } else { "root".into() },
-                h_arg = if !h.is_empty() { format!("-h \"{}\"", escape_bash(h)) } else { "".into() },
+                h_arg = if !h.is_empty() { format!("-h \"{}\"", escape_bash(h)) } else { "-h 127.0.0.1".into() },
                 pt = pt,
                 target_name = escape_bash(target_name)
             )
         },
         "redis" => {
             format!(
-                r#"redis-cli bgsave 2>/dev/null || true
+                r#"REDIS_BIN=$(command -v redis-cli || command -v valkey-cli || true)
+for CF in /etc/redis/redis.conf /etc/redis.conf /etc/valkey/valkey.conf /etc/redis/valkey.conf; do
+    if [ -r "$CF" ]; then
+        CONF_PW=$(grep -E '^[[:space:]]*requirepass[[:space:]]+' "$CF" 2>/dev/null | head -n1 | awk '{{print $2}}' | tr -d '"' | tr -d "'")
+        [ -n "$CONF_PW" ] && export REDISCLI_AUTH="$CONF_PW" && break
+    fi
+done
+[ -n "$REDIS_BIN" ] && "$REDIS_BIN" --no-auth-warning bgsave 2>/dev/null || true
 sleep 2
 RDB_FILE=""
-if [ -f /var/lib/redis/dump.rdb ]; then
-    RDB_FILE="/var/lib/redis/dump.rdb"
-elif [ -f /var/lib/redis/6379/dump.rdb ]; then
-    RDB_FILE="/var/lib/redis/6379/dump.rdb"
-fi
+for CAND in /var/lib/redis/dump.rdb /var/lib/redis/6379/dump.rdb /var/lib/valkey/dump.rdb; do
+    if [ -f "$CAND" ]; then
+        RDB_FILE="$CAND"
+        break
+    fi
+done
 if [ -n "$RDB_FILE" ]; then
     cp "$RDB_FILE" "$DEST_FILE"
 elif command -v docker >/dev/null 2>&1; then
-    DOCKER_REDIS=$(docker ps --format "{{{{.Names}}}} {{{{.Image}}}}" 2>/dev/null | grep -iE "redis" | awk '{{print $1}}' | head -n 1)
+    DOCKER_REDIS=$(docker ps --format "{{{{.Names}}}}\t{{{{.Image}}}}" 2>/dev/null | grep -iE "redis|valkey|keydb" | cut -f1 | head -n 1)
     if [ -n "$DOCKER_REDIS" ]; then
-        docker exec "$DOCKER_REDIS" redis-cli bgsave 2>/dev/null || true
+        DK_PW=$(docker inspect -f '{{{{range .Config.Env}}}}{{{{println .}}}}{{{{end}}}}' "$DOCKER_REDIS" 2>/dev/null | sed -n 's/^REDIS_PASSWORD=//p' | head -n1)
+        docker exec -e REDISCLI_AUTH="$DK_PW" "$DOCKER_REDIS" sh -c 'BIN=$(command -v redis-cli || command -v valkey-cli); "$BIN" --no-auth-warning bgsave' 2>/dev/null || true
         sleep 2
         docker cp "$DOCKER_REDIS:/data/dump.rdb" "$DEST_FILE" 2>/dev/null || docker cp "$DOCKER_REDIS:/var/lib/redis/dump.rdb" "$DEST_FILE"
     fi
@@ -1361,74 +1449,77 @@ pub async fn list_backup_schedules(
     };
 
     // 2. Synchronize real-time status and remote cron manifest from the server
-    if let Ok(session_arc) = state.session_manager.get_or_connect(server_id.clone(), state.db.clone(), app_handle.clone()).await {
-        let mut session = session_arc.lock().await;
+    if let Ok(sudo) = resolve_sudo_context(&state.db, &server_id) {
+        if let Ok(session_arc) = state.session_manager.get_or_connect(server_id.clone(), state.db.clone(), app_handle.clone()).await {
+            let mut session = session_arc.lock().await;
 
-        // Sync manifest entries created by server cron into the backups table
-        let sync_cmd = r#"bash -c '
+            // Sync manifest entries created by server cron into the backups table
+            let sync_cmd = r#"
 MANIFEST="/var/scripts/scc_backup_manifest.jsonl"
+[ ! -f "$MANIFEST" ] && [ -f /root/.scc_backups/scc_backup_manifest.jsonl ] && MANIFEST="/root/.scc_backups/scc_backup_manifest.jsonl"
 [ ! -f "$MANIFEST" ] && MANIFEST="$HOME/.scc_backups/scc_backup_manifest.jsonl"
 if [ -f "$MANIFEST" ]; then
     tail -n 50 "$MANIFEST"
 fi
-'"#;
-        if let Ok(manifest_out) = exec_ssh_command_full(&mut session, sync_cmd, Duration::from_secs(5)).await {
-            if !manifest_out.stdout.trim().is_empty() {
-                if let Ok(conn) = state.db.lock() {
-                    for line in manifest_out.stdout.lines() {
-                        let trimmed = line.trim();
-                        if trimmed.is_empty() { continue; }
-                        if let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) {
-                            if let (Some(dest), Some(tgt), Some(ts)) = (
-                                v["destination"].as_str(),
-                                v["target"].as_str(),
-                                v["created_at"].as_str()
-                            ) {
-                                let size = v["size_bytes"].as_i64();
-                                let id = format!("cron_{}", &dest.replace(['/', '\\', '.', '_'], ""));
-                                let already_exists: bool = conn.query_row(
-                                    "SELECT EXISTS(SELECT 1 FROM backups WHERE server_id = ?1 AND destination = ?2)",
-                                    rusqlite::params![server_id, dest],
-                                    |r| r.get(0),
-                                ).unwrap_or(false);
-                                if !already_exists {
-                                    let _ = conn.execute(
-                                        "INSERT OR IGNORE INTO backups (id, server_id, target, destination, size_bytes, status, created_at)
-                                         VALUES (?1, ?2, ?3, ?4, ?5, 'success', ?6)",
-                                        rusqlite::params![id, server_id, tgt, dest, size, ts]
-                                    );
+"#;
+            if let Ok(manifest_out) = exec_privileged_bash(&mut session, &sudo, sync_cmd, Duration::from_secs(8)).await {
+                if !manifest_out.stdout.trim().is_empty() {
+                    if let Ok(conn) = state.db.lock() {
+                        for line in manifest_out.stdout.lines() {
+                            let trimmed = line.trim();
+                            if trimmed.is_empty() { continue; }
+                            if let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) {
+                                if let (Some(dest), Some(tgt), Some(ts)) = (
+                                    v["destination"].as_str(),
+                                    v["target"].as_str(),
+                                    v["created_at"].as_str()
+                                ) {
+                                    let size = v["size_bytes"].as_i64();
+                                    let id = format!("cron_{}", &dest.replace(['/', '\\', '.', '_'], ""));
+                                    let already_exists: bool = conn.query_row(
+                                        "SELECT EXISTS(SELECT 1 FROM backups WHERE server_id = ?1 AND destination = ?2)",
+                                        rusqlite::params![server_id, dest],
+                                        |r| r.get(0),
+                                    ).unwrap_or(false);
+                                    if !already_exists {
+                                        let _ = conn.execute(
+                                            "INSERT OR IGNORE INTO backups (id, server_id, target, destination, size_bytes, status, created_at)
+                                             VALUES (?1, ?2, ?3, ?4, ?5, 'success', ?6)",
+                                            rusqlite::params![id, server_id, tgt, dest, size, ts]
+                                        );
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
-        }
 
-        // Read real-time status files for each schedule
-        for sched in &mut schedules {
-            let explicit_status = sched.remote_script_path.as_deref()
-                .map(|p| format!("{}.status", p.trim_end_matches(".sh")));
-            let status_cmd = if let Some(ref exp) = explicit_status {
-                format!(
-                    "cat \"{}\" 2>/dev/null || cat \"/var/scripts/scc_backup_{}.status\" 2>/dev/null || cat \"$HOME/.scc_backups/scc_backup_{}.status\" 2>/dev/null || true",
-                    exp, sched.id, sched.id
-                )
-            } else {
-                format!(
-                    "cat \"/var/scripts/scc_backup_{}.status\" 2>/dev/null || cat \"$HOME/.scc_backups/scc_backup_{}.status\" 2>/dev/null || true",
-                    sched.id, sched.id
-                )
-            };
-            if let Ok(status_out) = exec_ssh_command_full(&mut session, &status_cmd, Duration::from_secs(5)).await {
-                let txt = status_out.stdout.trim();
-                if !txt.is_empty() {
-                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(txt) {
-                        if let Some(ts) = v["timestamp"].as_str() {
-                            sched.last_run_at = Some(ts.to_string());
-                        }
-                        if let Some(st) = v["status"].as_str() {
-                            sched.last_status = Some(st.to_string());
+            // Read real-time status files for each schedule
+            for sched in &mut schedules {
+                let explicit_status = sched.remote_script_path.as_deref()
+                    .map(|p| format!("{}.status", p.trim_end_matches(".sh")));
+                let status_cmd = if let Some(ref exp) = explicit_status {
+                    format!(
+                        "cat \"{}\" 2>/dev/null || cat \"/var/scripts/scc_backup_{}.status\" 2>/dev/null || cat \"/root/.scc_backups/scc_backup_{}.status\" 2>/dev/null || cat \"$HOME/.scc_backups/scc_backup_{}.status\" 2>/dev/null || true",
+                        exp, sched.id, sched.id, sched.id
+                    )
+                } else {
+                    format!(
+                        "cat \"/var/scripts/scc_backup_{}.status\" 2>/dev/null || cat \"/root/.scc_backups/scc_backup_{}.status\" 2>/dev/null || cat \"$HOME/.scc_backups/scc_backup_{}.status\" 2>/dev/null || true",
+                        sched.id, sched.id, sched.id
+                    )
+                };
+                if let Ok(status_out) = exec_privileged_bash(&mut session, &sudo, &status_cmd, Duration::from_secs(6)).await {
+                    let txt = status_out.stdout.trim();
+                    if !txt.is_empty() {
+                        if let Ok(v) = serde_json::from_str::<serde_json::Value>(txt) {
+                            if let Some(ts) = v["timestamp"].as_str() {
+                                sched.last_run_at = Some(ts.to_string());
+                            }
+                            if let Some(st) = v["status"].as_str() {
+                                sched.last_status = Some(st.to_string());
+                            }
                         }
                     }
                 }
@@ -1488,27 +1579,34 @@ pub async fn create_backup_schedule(
     let retention = options.retention_count.unwrap_or(7);
     let start_time = Instant::now();
 
-    // 1. Acquire pooled SSH session
+    // 1. Resolve sudo context & acquire pooled SSH session
+    let sudo = resolve_sudo_context(&state.db, &target_server_id)?;
     let session_arc = state.session_manager
         .get_or_connect(target_server_id.clone(), state.db.clone(), app_handle.clone())
         .await?;
     let mut session = session_arc.lock().await;
 
-    // 2. Determine remote script directory
-    let dir_detect_cmd = r#"bash -c '
+    // 2. Determine remote script directory (elevated via sudo so /var/scripts & root crontab work on non-root logins)
+    let dir_detect_cmd = r#"
 if [ -d /var/scripts ] || mkdir -p /var/scripts 2>/dev/null; then
     echo "/var/scripts"
 else
     mkdir -p "$HOME/.scc_backups" && echo "$HOME/.scc_backups"
 fi
-'"#;
-    let dir_out = exec_ssh_command_full(&mut session, dir_detect_cmd, Duration::from_secs(10)).await?;
+"#;
+    let dir_out = exec_privileged_bash(&mut session, &sudo, dir_detect_cmd, Duration::from_secs(12)).await?;
+    if dir_out.exit_status.unwrap_or(0) != 0 {
+        return Err(CommandError::Internal(format!(
+            "Failed to prepare remote script directory: {}",
+            sudo.sanitize_text(&dir_out.combined())
+        )));
+    }
     let script_dir = dir_out.stdout.trim().lines().last().unwrap_or("/var/scripts").to_string();
     let script_path = format!("{}/scc_backup_{}.sh", script_dir, schedule_id);
     let log_path = format!("{}/scc_backup_{}.log", script_dir, schedule_id);
 
-    // 3. Generate script content and write to remote server
-    let script_content = generate_cron_backup_script(
+    // 3. Generate script content and write to remote server + install crontab atomically as elevated user
+    let mut script_content = generate_cron_backup_script(
         &schedule_id,
         &options.name,
         &options.target_type,
@@ -1526,35 +1624,31 @@ fi
     );
 
     let b64_script = b64.encode(script_content.as_bytes());
-    let write_cmd = format!(
-        "echo \"{}\" | base64 -d > \"{}\" && chmod 700 \"{}\"",
-        b64_script, script_path, script_path
-    );
-    exec_ssh_command_full(&mut session, &write_cmd, Duration::from_secs(15)).await?;
+    script_content.zeroize();
 
-    // 4. Install crontab entry directly on the server
     let cron_expr = options.cron_expression.trim();
-    let install_cron_cmd = format!(
-        r#"bash -c '
-set -e
+    let mut install_cmd = format!(
+        r#"set -e
+printf '%s' '{b64_script}' | base64 -d > "{script_path}"
+chmod 700 "{script_path}"
 EXISTING=$(crontab -l 2>/dev/null | grep -v "SCC_BACKUP_{id}" || true)
 NEW_CRON="{cron_expr} /bin/bash \"{script_path}\" >> \"{log_path}\" 2>&1 # SCC_BACKUP_{id}"
-
 printf "%s\n%s\n" "$EXISTING" "$NEW_CRON" | sed "/^[[:space:]]*$/d" | crontab -
 crontab -l 2>/dev/null | grep "SCC_BACKUP_{id}"
-'
 "#,
+        b64_script = b64_script,
         id = schedule_id,
         cron_expr = cron_expr,
         script_path = script_path,
         log_path = log_path
     );
 
-    let cron_res = exec_ssh_command_full(&mut session, &install_cron_cmd, Duration::from_secs(15)).await?;
+    let cron_res = exec_privileged_bash(&mut session, &sudo, &install_cmd, Duration::from_secs(20)).await?;
+    install_cmd.zeroize();
     if cron_res.exit_status.unwrap_or(0) != 0 || cron_res.stdout.trim().is_empty() {
         return Err(CommandError::Internal(format!(
             "Failed to register cron job on server crontab: {}",
-            cron_res.stderr.trim()
+            sudo.sanitize_text(&cron_res.combined())
         )));
     }
 
@@ -1652,43 +1746,48 @@ pub async fn toggle_backup_schedule(
     let target_server_id = sched.server_id.clone();
 
     // 2. Connect to server
+    let sudo = resolve_sudo_context(&state.db, &target_server_id)?;
     let session_arc = state.session_manager
         .get_or_connect(target_server_id.clone(), state.db.clone(), app_handle.clone())
         .await?;
     let mut session = session_arc.lock().await;
 
-    // 3. Add or remove from server crontab
+    // 3. Add or remove from elevated server crontab
     let script_path = sched.remote_script_path.clone().unwrap_or_else(|| format!("/var/scripts/scc_backup_{}.sh", schedule_id));
     let log_path = format!("{}.log", script_path.trim_end_matches(".sh"));
 
     if should_enable {
         let install_cron_cmd = format!(
-            r#"bash -c '
+            r#"
 EXISTING=$(crontab -l 2>/dev/null | grep -v "SCC_BACKUP_{id}" || true)
 NEW_CRON="{cron_expr} /bin/bash \"{script_path}\" >> \"{log_path}\" 2>&1 # SCC_BACKUP_{id}"
 printf "%s\n%s\n" "$EXISTING" "$NEW_CRON" | sed "/^[[:space:]]*$/d" | crontab -
-'
 "#,
             id = schedule_id,
             cron_expr = sched.cron_expression,
             script_path = script_path,
             log_path = log_path
         );
-        exec_ssh_command_full(&mut session, &install_cron_cmd, Duration::from_secs(15)).await?;
+        let out = exec_privileged_bash(&mut session, &sudo, &install_cron_cmd, Duration::from_secs(15)).await?;
+        if out.exit_status.unwrap_or(0) != 0 {
+            return Err(CommandError::Internal(sudo.sanitize_text(&out.combined())));
+        }
     } else {
         let remove_cron_cmd = format!(
-            r#"bash -c '
+            r#"
 REMAINING=$(crontab -l 2>/dev/null | grep -v "SCC_BACKUP_{id}" || true)
 if [ -n "$REMAINING" ]; then
     printf "%s\n" "$REMAINING" | sed "/^[[:space:]]*$/d" | crontab -
 else
     crontab -r 2>/dev/null || true
 fi
-'
 "#,
             id = schedule_id
         );
-        exec_ssh_command_full(&mut session, &remove_cron_cmd, Duration::from_secs(15)).await?;
+        let out = exec_privileged_bash(&mut session, &sudo, &remove_cron_cmd, Duration::from_secs(15)).await?;
+        if out.exit_status.unwrap_or(0) != 0 {
+            return Err(CommandError::Internal(sudo.sanitize_text(&out.combined())));
+        }
     }
 
     let now_iso = chrono::Utc::now().to_rfc3339();
@@ -1747,15 +1846,16 @@ pub async fn delete_backup_schedule(
         }
     };
 
-    // 2. Remove from crontab and clean up remote script
-    if let Ok(session_arc) = state.session_manager.get_or_connect(target_server_id.clone(), state.db.clone(), app_handle.clone()).await {
-        let mut session = session_arc.lock().await;
-        let script = script_path.unwrap_or_else(|| format!("/var/scripts/scc_backup_{}.sh", schedule_id));
-        let log = format!("{}.log", script.trim_end_matches(".sh"));
-        let status = format!("{}.status", script.trim_end_matches(".sh"));
+    // 2. Remove from crontab and clean up remote script (elevated if non-root)
+    if let Ok(sudo) = resolve_sudo_context(&state.db, &target_server_id) {
+        if let Ok(session_arc) = state.session_manager.get_or_connect(target_server_id.clone(), state.db.clone(), app_handle.clone()).await {
+            let mut session = session_arc.lock().await;
+            let script = script_path.unwrap_or_else(|| format!("/var/scripts/scc_backup_{}.sh", schedule_id));
+            let log = format!("{}.log", script.trim_end_matches(".sh"));
+            let status = format!("{}.status", script.trim_end_matches(".sh"));
 
-        let cleanup_cmd = format!(
-            r#"bash -c '
+            let cleanup_cmd = format!(
+                r#"
 REMAINING=$(crontab -l 2>/dev/null | grep -v "SCC_BACKUP_{id}" || true)
 if [ -n "$REMAINING" ]; then
     printf "%s\n" "$REMAINING" | sed "/^[[:space:]]*$/d" | crontab -
@@ -1763,14 +1863,14 @@ else
     crontab -r 2>/dev/null || true
 fi
 rm -f "{script}" "{log}" "{status}"
-'
 "#,
-            id = schedule_id,
-            script = script,
-            log = log,
-            status = status
-        );
-        let _ = exec_ssh_command_full(&mut session, &cleanup_cmd, Duration::from_secs(15)).await;
+                id = schedule_id,
+                script = script,
+                log = log,
+                status = status
+            );
+            let _ = exec_privileged_bash(&mut session, &sudo, &cleanup_cmd, Duration::from_secs(15)).await;
+        }
     }
 
     // 3. Remove from SQLite
@@ -1810,31 +1910,28 @@ pub async fn run_backup_schedule_now(
     let target_server_id = sched.server_id.clone();
     let script_path = sched.remote_script_path.unwrap_or_else(|| format!("/var/scripts/scc_backup_{}.sh", schedule_id));
 
-    // 2. Connect via SSH
+    // 2. Connect via SSH & resolve sudo elevation
+    let sudo = resolve_sudo_context(&state.db, &target_server_id)?;
     let session_arc = state.session_manager
         .get_or_connect(target_server_id.clone(), state.db.clone(), app_handle.clone())
         .await?;
     let mut session = session_arc.lock().await;
 
-    // 3. Execute the script immediately
-    let exec_cmd = format!("/bin/bash \"{}\"", script_path);
-    let run_out = exec_ssh_command_full(&mut session, &exec_cmd, Duration::from_secs(360)).await?;
+    // 3. Execute the script immediately with root privileges when non-root
+    let exec_cmd = format!("/bin/bash \"$(printf '%s' '{}' | base64 -d)\"", b64.encode(script_path.as_bytes()));
+    let run_out = exec_privileged_bash(&mut session, &sudo, &exec_cmd, Duration::from_secs(360)).await?;
 
     let is_success = run_out.exit_status.unwrap_or(0) == 0;
-    let output = match (run_out.stdout.trim().is_empty(), run_out.stderr.trim().is_empty()) {
-        (false, false) => format!("{}\n{}", run_out.stdout.trim(), run_out.stderr.trim()),
-        (false, true) => run_out.stdout,
-        (true, false) => run_out.stderr,
-        (true, true) => String::new(),
-    };
+    let output = sanitize_backup_error(&run_out.combined(), &sudo, sched.db_password.as_deref());
     let status_label = if is_success { "success" } else { "failed" };
     let now_iso = chrono::Utc::now().to_rfc3339();
 
     // 4. Read created backup file from status file
     let mut created_backup_record = None;
     let mut archive_file_path: Option<String> = None;
-    let status_cmd = format!("cat \"{}.status\" 2>/dev/null || true", script_path.trim_end_matches(".sh"));
-    if let Ok(st_out) = exec_ssh_command_full(&mut session, &status_cmd, Duration::from_secs(5)).await {
+    let status_path = format!("{}.status", script_path.trim_end_matches(".sh"));
+    let status_cmd = format!("cat \"$(printf '%s' '{}' | base64 -d)\" 2>/dev/null || true", b64.encode(status_path.as_bytes()));
+    if let Ok(st_out) = exec_privileged_bash(&mut session, &sudo, &status_cmd, Duration::from_secs(6)).await {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(st_out.stdout.trim()) {
             if let Some(dest_file) = v["file"].as_str() {
                 let size = v["size"].as_i64();
@@ -2144,7 +2241,8 @@ pub async fn upload_backup_to_cloud(
             .map_err(|_| CommandError::NotFound(format!("Backup {} not found", backup_id)))?
     };
 
-    // 2. Connect via SSH
+    // 2. Resolve sudo context & connect via SSH
+    let sudo = resolve_sudo_context(&state.db, &server_id)?;
     let session_arc = state.session_manager
         .get_or_connect(server_id.clone(), state.db.clone(), app_handle.clone())
         .await?;
@@ -2265,9 +2363,9 @@ fi"#,
             py_b64 = py_b64
         );
 
-        let out = exec_ssh_command_full(&mut session, &upload_cmd, Duration::from_secs(1800)).await?;
+        let out = exec_privileged_bash(&mut session, &sudo, &upload_cmd, Duration::from_secs(1800)).await?;
         if out.exit_status.unwrap_or(0) != 0 {
-            return Err(CommandError::Internal(format!("Dropbox upload failed: {}", out.stderr.trim())));
+            return Err(CommandError::Internal(format!("Dropbox upload failed: {}", sudo.sanitize_text(&out.combined()))));
         }
 
         let remote_path = out.stdout.trim().strip_prefix("SUCCESS:").unwrap_or(folder).to_string();
@@ -2438,9 +2536,9 @@ fi"#,
             py_b64 = py_b64
         );
 
-        let out = exec_ssh_command_full(&mut session, &upload_cmd, Duration::from_secs(1800)).await?;
+        let out = exec_privileged_bash(&mut session, &sudo, &upload_cmd, Duration::from_secs(1800)).await?;
         if out.exit_status.unwrap_or(0) != 0 {
-            return Err(CommandError::Internal(format!("S3 upload failed: {}", out.stderr.trim())));
+            return Err(CommandError::Internal(format!("S3 upload failed: {}", sudo.sanitize_text(&out.combined()))));
         }
 
         let remote_path = out.stdout.trim().lines().find(|l| l.starts_with("SUCCESS:")).map(|l| l.strip_prefix("SUCCESS:").unwrap_or(l)).unwrap_or(&format!("s3://{}/{}", bucket, prefix)).to_string();
@@ -2553,7 +2651,7 @@ pub async fn delete_cloud_config(
     Ok(())
 }
 
-#[derive(Debug, Deserialize, Default)]
+#[derive(Deserialize, Default)]
 pub struct ListServerDatabasesOptions {
     #[serde(default)]
     pub target_type: Option<String>,
@@ -2569,6 +2667,18 @@ pub struct ListServerDatabasesOptions {
     pub server_id: Option<String>,
     #[serde(default, rename = "serverId")]
     pub server_id_camel: Option<String>,
+}
+
+impl fmt::Debug for ListServerDatabasesOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ListServerDatabasesOptions")
+            .field("target_type", &self.target_type)
+            .field("db_user", &self.db_user)
+            .field("db_password", &self.db_password.as_ref().map(|_| "***REDACTED***"))
+            .field("db_host", &self.db_host)
+            .field("db_port", &self.db_port)
+            .finish()
+    }
 }
 
 #[tauri::command]
@@ -2597,6 +2707,7 @@ pub async fn list_server_databases(
         user,
         password: pass.clone(),
     };
+    let sudo = crate::ssh::sudo::resolve_sudo_context(&state.db, &effective_server_id)?;
 
     let session_arc = state.session_manager
         .get_or_connect(effective_server_id.clone(), state.db.clone(), app_handle.clone())
@@ -2619,13 +2730,13 @@ pub async fn list_server_databases(
     };
 
     let script = crate::commands::database::build_db_script(&creds, default_port, "", "", body);
-    let out_res = crate::commands::database::exec_bash_script(&mut session, &script, Duration::from_secs(15)).await;
+    let out_res = crate::commands::database::exec_bash_script(&mut session, &sudo, &script, Duration::from_secs(15)).await;
     drop(session);
 
     let out = match out_res {
         Ok(o) => o,
         Err(e) => {
-            let mut err_str = crate::secrets::redact::redact_secrets(&e.to_string());
+            let mut err_str = sudo.sanitize_text(&e.to_string());
             if let Some(ref mut p) = pass {
                 if !p.is_empty() {
                     err_str = err_str.replace(p.as_str(), "***REDACTED***");
@@ -2638,7 +2749,7 @@ pub async fn list_server_databases(
 
     if out.exit_status != Some(0) {
         let mut raw_err = if !out.stderr.trim().is_empty() { out.stderr } else { out.stdout };
-        raw_err = crate::secrets::redact::redact_secrets(&raw_err);
+        raw_err = sudo.sanitize_text(&raw_err);
         if let Some(ref mut p) = pass {
             if !p.is_empty() {
                 raw_err = raw_err.replace(p.as_str(), "***REDACTED***");

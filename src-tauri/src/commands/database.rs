@@ -3,15 +3,15 @@ use std::fmt;
 use std::time::Instant;
 use base64::engine::general_purpose::STANDARD as b64;
 use base64::Engine as _;
-use russh::ChannelMsg;
 use russh::client::Handle;
 use serde::{Deserialize, Serialize};
-use tokio::time::{timeout, Duration};
+use tokio::time::Duration;
 use zeroize::Zeroize;
 
 use crate::AppState;
 use crate::error::{CommandError, CommandResult};
 use crate::ssh::client::SshClientHandler;
+use crate::ssh::sudo::{exec_privileged_bash, resolve_sudo_context, ResolvedSudo, SshExecOutput};
 use crate::db::{log_activity, ActivityEntry, actions};
 use crate::commands::confirmation::consume_token;
 use crate::secrets::redact::redact_secrets;
@@ -91,11 +91,7 @@ pub struct DatabaseSchemaSummary {
     pub keyspaces: Option<Vec<String>>,
 }
 
-pub(crate) struct SshOutput {
-    pub stdout: String,
-    pub stderr: String,
-    pub exit_status: Option<u32>,
-}
+pub(crate) type SshOutput = SshExecOutput;
 
 fn sanitize_error_text(raw: &str, password: &str) -> String {
     let mut cleaned = redact_secrets(raw);
@@ -106,74 +102,17 @@ fn sanitize_error_text(raw: &str, password: &str) -> String {
 }
 
 fn combine_error_output(out: &SshOutput) -> String {
-    match (out.stdout.trim().is_empty(), out.stderr.trim().is_empty()) {
-        (false, false) => format!("{}\n{}", out.stdout.trim(), out.stderr.trim()),
-        (false, true) => out.stdout.trim().to_string(),
-        (true, false) => out.stderr.trim().to_string(),
-        (true, true) => String::new(),
-    }
+    out.combined()
 }
 
-async fn exec_ssh_command_full(
-    session: &mut Handle<SshClientHandler>,
-    cmd: &str,
-    timeout_duration: Duration,
-) -> Result<SshOutput, CommandError> {
-    let mut channel = session.channel_open_session().await
-        .map_err(|e| CommandError::Internal(format!("Failed to open SSH channel: {}", e)))?;
-
-    channel.exec(true, cmd).await
-        .map_err(|e| CommandError::Internal(format!("Failed to execute remote database command: {}", e)))?;
-
-    let mut stdout = String::new();
-    let mut stderr = String::new();
-    let mut exit_code = None;
-
-    loop {
-        let msg_future = channel.wait();
-        let msg_opt = match timeout(timeout_duration, msg_future).await {
-            Ok(opt) => opt,
-            Err(_) => {
-                let _ = channel.close().await;
-                return Err(CommandError::Internal("Database command timed out on remote server".into()));
-            }
-        };
-
-        match msg_opt {
-            Some(ChannelMsg::Data { ref data }) => {
-                stdout.push_str(&String::from_utf8_lossy(data));
-            }
-            Some(ChannelMsg::ExtendedData { ref data, .. }) => {
-                stderr.push_str(&String::from_utf8_lossy(data));
-            }
-            Some(ChannelMsg::ExitStatus { exit_status }) => {
-                exit_code = Some(exit_status);
-            }
-            Some(ChannelMsg::Eof) => {}
-            Some(ChannelMsg::Close) | None => {
-                break;
-            }
-            _ => {}
-        }
-    }
-
-    let _ = channel.close().await;
-    if exit_code.is_none() {
-        exit_code = Some(0);
-    }
-    Ok(SshOutput { stdout, stderr, exit_status: exit_code })
-}
-
-/// Runs a full bash script safely by base64-encoding it over stdin so nested single quotes,
-/// `$'\t'`, dollar-quoted SQL, and special characters in passwords/queries never collide with shells.
+/// Runs a full bash script safely using stdin streaming and automatic non-root `sudo` elevation.
 pub(crate) async fn exec_bash_script(
     session: &mut Handle<SshClientHandler>,
+    sudo: &ResolvedSudo,
     script: &str,
     timeout_duration: Duration,
 ) -> Result<SshOutput, CommandError> {
-    let encoded = b64.encode(script.as_bytes());
-    let cmd = format!("printf '%s' '{}' | base64 -d | bash", encoded);
-    exec_ssh_command_full(session, &cmd, timeout_duration).await
+    exec_privileged_bash(session, sudo, script, timeout_duration).await
 }
 
 /// Generates shared bash setup & multi-tier auth runner helpers (`__scc_run_pg`, `__scc_run_mysql`, `__scc_run_redis`).
@@ -248,7 +187,7 @@ __scc_run_pg_tsv() {{
 
     if command -v psql >/dev/null 2>&1; then
         if [ -n "$SCC_USER" ]; then
-            if [ "$(id -u)" -eq 0 ] && id -u "$SCC_USER" >/dev/null 2>&1; then
+            if id -u "$SCC_USER" >/dev/null 2>&1; then
                 export SCC_DB SCC_PORT SCC_SQL_INNER="$SQL"
                 if command -v sudo >/dev/null 2>&1; then
                     if OUT=$(cd /tmp && sudo -n -u "$SCC_USER" psql -p "$SCC_PORT" ${{SCC_DB:+-d "$SCC_DB"}} -X -A -F $'\t' -v ON_ERROR_STOP=1 -c "$SQL" 2>&1); then
@@ -257,11 +196,13 @@ __scc_run_pg_tsv() {{
                     fi
                     LAST_ERR="$OUT"
                 fi
-                if OUT=$(cd /tmp && su -s /bin/bash "$SCC_USER" -c 'psql -p "$SCC_PORT" ${{SCC_DB:+-d "$SCC_DB"}} -X -A -F $'\''\t'\'' -v ON_ERROR_STOP=1 -c "$SCC_SQL_INNER"' 2>&1); then
-                    printf '%s\n' "$OUT"
-                    return 0
+                if [ "$(id -u)" -eq 0 ]; then
+                    if OUT=$(cd /tmp && su -s /bin/bash "$SCC_USER" -c 'psql -p "$SCC_PORT" ${{SCC_DB:+-d "$SCC_DB"}} -X -A -F $'\''\t'\'' -v ON_ERROR_STOP=1 -c "$SCC_SQL_INNER"' 2>&1); then
+                        printf '%s\n' "$OUT"
+                        return 0
+                    fi
+                    LAST_ERR="$OUT"
                 fi
-                LAST_ERR="$OUT"
             fi
             if OUT=$(psql -U "$SCC_USER" -p "$SCC_PORT" ${{SCC_DB:+-d "$SCC_DB"}} -X -A -F $'\t' -v ON_ERROR_STOP=1 -c "$SQL" 2>&1); then
                 printf '%s\n' "$OUT"
@@ -270,7 +211,7 @@ __scc_run_pg_tsv() {{
             LAST_ERR="$OUT"
         fi
 
-        if [ "$(id -u)" -eq 0 ] && id -u postgres >/dev/null 2>&1; then
+        if id -u postgres >/dev/null 2>&1; then
             export SCC_DB SCC_PORT SCC_SQL_INNER="$SQL"
             if command -v sudo >/dev/null 2>&1; then
                 if OUT=$(cd /tmp && sudo -n -u postgres psql -p "$SCC_PORT" ${{SCC_DB:+-d "$SCC_DB"}} -X -A -F $'\t' -v ON_ERROR_STOP=1 -c "$SQL" 2>&1); then
@@ -285,11 +226,13 @@ __scc_run_pg_tsv() {{
                     fi
                 fi
             fi
-            if OUT=$(cd /tmp && su -s /bin/bash postgres -c 'psql -p "$SCC_PORT" ${{SCC_DB:+-d "$SCC_DB"}} -X -A -F $'\''\t'\'' -v ON_ERROR_STOP=1 -c "$SCC_SQL_INNER"' 2>&1); then
-                printf '%s\n' "$OUT"
-                return 0
+            if [ "$(id -u)" -eq 0 ]; then
+                if OUT=$(cd /tmp && su -s /bin/bash postgres -c 'psql -p "$SCC_PORT" ${{SCC_DB:+-d "$SCC_DB"}} -X -A -F $'\''\t'\'' -v ON_ERROR_STOP=1 -c "$SCC_SQL_INNER"' 2>&1); then
+                    printf '%s\n' "$OUT"
+                    return 0
+                fi
+                LAST_ERR="$OUT"
             fi
-            LAST_ERR="$OUT"
         fi
 
         if OUT=$(psql -p "$SCC_PORT" ${{SCC_DB:+-d "$SCC_DB"}} -X -A -F $'\t' -v ON_ERROR_STOP=1 -c "$SQL" 2>&1); then
@@ -309,22 +252,26 @@ __scc_run_pg_tsv() {{
     fi
 
     if command -v docker >/dev/null 2>&1; then
+        local DKR="docker"
+        if ! docker ps >/dev/null 2>&1 && command -v sudo >/dev/null 2>&1 && sudo -n docker ps >/dev/null 2>&1; then
+            DKR="sudo -n docker"
+        fi
         local DOCKER_PG
-        DOCKER_PG=$(docker ps --format '{{{{.Names}}}}\t{{{{.Image}}}}' 2>/dev/null | grep -iE 'postgres|timescale|supabase|pgvector|postgis' | cut -f1 | head -n 1)
+        DOCKER_PG=$($DKR ps --format '{{{{.Names}}}}\t{{{{.Image}}}}' 2>/dev/null | grep -iE 'postgres|timescale|supabase|pgvector|postgis' | cut -f1 | head -n 1)
         if [ -n "$DOCKER_PG" ]; then
             local DK_ENV
-            DK_ENV=$(docker inspect -f '{{{{range .Config.Env}}}}{{{{println .}}}}{{{{end}}}}' "$DOCKER_PG" 2>/dev/null || true)
+            DK_ENV=$($DKR inspect -f '{{{{range .Config.Env}}}}{{{{println .}}}}{{{{end}}}}' "$DOCKER_PG" 2>/dev/null || true)
             local DK_USER="${{SCC_USER:-$(printf '%s\n' "$DK_ENV" | sed -n 's/^POSTGRES_USER=//p' | head -n1)}}"
             local DK_PASS
             DK_PASS=$(printf '%s\n' "$DK_ENV" | sed -n 's/^POSTGRES_PASSWORD=//p' | head -n1)
             local DK_DB="${{SCC_DB:-$(printf '%s\n' "$DK_ENV" | sed -n 's/^POSTGRES_DB=//p' | head -n1)}}"
             [ -z "$DK_USER" ] && DK_USER="postgres"
-            if OUT=$(docker exec -e PGPASSWORD="$DK_PASS" "$DOCKER_PG" psql -U "$DK_USER" ${{DK_DB:+-d "$DK_DB"}} -X -A -F $'\t' -v ON_ERROR_STOP=1 -c "$SQL" 2>&1); then
+            if OUT=$($DKR exec -e PGPASSWORD="$DK_PASS" "$DOCKER_PG" psql -U "$DK_USER" ${{DK_DB:+-d "$DK_DB"}} -X -A -F $'\t' -v ON_ERROR_STOP=1 -c "$SQL" 2>&1); then
                 printf '%s\n' "$OUT"
                 return 0
             fi
             if [ -z "$SCC_DB" ]; then
-                if OUT=$(docker exec -e PGPASSWORD="$DK_PASS" "$DOCKER_PG" psql -U "$DK_USER" -d template1 -X -A -F $'\t' -v ON_ERROR_STOP=1 -c "$SQL" 2>&1); then
+                if OUT=$($DKR exec -e PGPASSWORD="$DK_PASS" "$DOCKER_PG" psql -U "$DK_USER" -d template1 -X -A -F $'\t' -v ON_ERROR_STOP=1 -c "$SQL" 2>&1); then
                     printf '%s\n' "$OUT"
                     return 0
                 fi
@@ -382,7 +329,7 @@ __scc_run_mysql_tsv() {{
     fi
 
     if [ -n "$MYSQL_BIN" ]; then
-        if [ -f /etc/mysql/debian.cnf ]; then
+        if [ -r /etc/mysql/debian.cnf ]; then
             if OUT=$("$MYSQL_BIN" --defaults-file=/etc/mysql/debian.cnf ${{SCC_DB:+-D "$SCC_DB"}} --batch --raw -e "$SQL" 2>&1); then
                 printf '%s\n' "$OUT"
                 return 0
@@ -395,7 +342,13 @@ __scc_run_mysql_tsv() {{
         fi
         [ -z "$LAST_ERR" ] && LAST_ERR="$OUT"
 
-        if [ "$(id -u)" -eq 0 ] && command -v sudo >/dev/null 2>&1; then
+        if command -v sudo >/dev/null 2>&1; then
+            if [ -f /etc/mysql/debian.cnf ]; then
+                if OUT=$(sudo -n "$MYSQL_BIN" --defaults-file=/etc/mysql/debian.cnf ${{SCC_DB:+-D "$SCC_DB"}} --batch --raw -e "$SQL" 2>&1); then
+                    printf '%s\n' "$OUT"
+                    return 0
+                fi
+            fi
             if OUT=$(sudo -n "$MYSQL_BIN" -P "$SCC_PORT" ${{SCC_DB:+-D "$SCC_DB"}} --batch --raw -e "$SQL" 2>&1); then
                 printf '%s\n' "$OUT"
                 return 0
@@ -404,11 +357,15 @@ __scc_run_mysql_tsv() {{
     fi
 
     if command -v docker >/dev/null 2>&1; then
+        local DKR="docker"
+        if ! docker ps >/dev/null 2>&1 && command -v sudo >/dev/null 2>&1 && sudo -n docker ps >/dev/null 2>&1; then
+            DKR="sudo -n docker"
+        fi
         local DOCKER_MY
-        DOCKER_MY=$(docker ps --format '{{{{.Names}}}}\t{{{{.Image}}}}' 2>/dev/null | grep -iE 'mysql|mariadb' | cut -f1 | head -n 1)
+        DOCKER_MY=$($DKR ps --format '{{{{.Names}}}}\t{{{{.Image}}}}' 2>/dev/null | grep -iE 'mysql|mariadb' | cut -f1 | head -n 1)
         if [ -n "$DOCKER_MY" ]; then
             local DK_ENV
-            DK_ENV=$(docker inspect -f '{{{{range .Config.Env}}}}{{{{println .}}}}{{{{end}}}}' "$DOCKER_MY" 2>/dev/null || true)
+            DK_ENV=$($DKR inspect -f '{{{{range .Config.Env}}}}{{{{println .}}}}{{{{end}}}}' "$DOCKER_MY" 2>/dev/null || true)
             local DK_PASS
             DK_PASS=$(printf '%s\n' "$DK_ENV" | sed -n -e 's/^MYSQL_ROOT_PASSWORD=//p' -e 's/^MARIADB_ROOT_PASSWORD=//p' | head -n1)
             local DK_USER="root"
@@ -419,7 +376,7 @@ __scc_run_mysql_tsv() {{
                 [ -n "$ALT_U" ] && DK_USER="$ALT_U"
             fi
             [ -n "$SCC_USER" ] && DK_USER="$SCC_USER"
-            if OUT=$(docker exec -e MYSQL_PWD="$DK_PASS" "$DOCKER_MY" sh -c 'BIN=$(command -v mysql || command -v mariadb); "$BIN" -u "$1" ${{2:+-D "$2"}} --batch --raw -e "$3"' _ "$DK_USER" "$SCC_DB" "$SQL" 2>&1); then
+            if OUT=$($DKR exec -e MYSQL_PWD="$DK_PASS" "$DOCKER_MY" sh -c 'BIN=$(command -v mysql || command -v mariadb); "$BIN" -u "$1" ${{2:+-D "$2"}} --batch --raw -e "$3"' _ "$DK_USER" "$SCC_DB" "$SQL" 2>&1); then
                 printf '%s\n' "$OUT"
                 return 0
             fi
@@ -450,11 +407,14 @@ __scc_run_redis() {{
 
     if [ -n "$SCC_PASS" ]; then
         export REDISCLI_AUTH="$SCC_PASS"
-    elif [ -z "$SCC_HOST" ] && [ "$(id -u)" -eq 0 ]; then
+    elif [ -z "$SCC_HOST" ]; then
         local CONF_PASS=""
         for CF in /etc/redis/redis.conf /etc/redis.conf /etc/valkey/valkey.conf /etc/redis/valkey.conf; do
             if [ -r "$CF" ]; then
                 CONF_PASS=$(grep -E '^[[:space:]]*requirepass[[:space:]]+' "$CF" 2>/dev/null | head -n1 | awk '{{print $2}}' | tr -d '"' | tr -d "'")
+                [ -n "$CONF_PASS" ] && break
+            elif command -v sudo >/dev/null 2>&1 && sudo -n test -r "$CF" 2>/dev/null; then
+                CONF_PASS=$(sudo -n grep -E '^[[:space:]]*requirepass[[:space:]]+' "$CF" 2>/dev/null | head -n1 | awk '{{print $2}}' | tr -d '"' | tr -d "'")
                 [ -n "$CONF_PASS" ] && break
             fi
         done
@@ -569,6 +529,7 @@ pub async fn execute_database_query(
 
     let creds = credentials.unwrap_or_default();
     let mut pass_for_redact = creds.password.clone().unwrap_or_default();
+    let sudo = resolve_sudo_context(&state.db, &server_id)?;
 
     let session_arc = state.session_manager
         .get_or_connect(server_id.clone(), state.db.clone(), app_handle.clone())
@@ -598,7 +559,7 @@ pub async fn execute_database_query(
 
     let script = build_db_script(&creds, default_port, target_db, &query, body);
     let start_time = Instant::now();
-    let out_res = exec_bash_script(&mut session, &script, Duration::from_secs(60)).await;
+    let out_res = exec_bash_script(&mut session, &sudo, &script, Duration::from_secs(60)).await;
     drop(session);
 
     let duration_ms = start_time.elapsed().as_millis() as u64;
@@ -790,6 +751,7 @@ pub async fn get_database_connections(
 
     let creds = credentials.unwrap_or_default();
     let mut pass_for_redact = creds.password.clone().unwrap_or_default();
+    let sudo = resolve_sudo_context(&state.db, &server_id)?;
 
     let session_arc = state.session_manager
         .get_or_connect(server_id.clone(), state.db.clone(), app_handle.clone())
@@ -842,7 +804,7 @@ __scc_run_pg_tsv "$LIMIT_Q" || true
     };
 
     let script = build_db_script(&creds, default_port, &target_db, "", body);
-    let out_res = exec_bash_script(&mut session, &script, Duration::from_secs(15)).await;
+    let out_res = exec_bash_script(&mut session, &sudo, &script, Duration::from_secs(15)).await;
     drop(session);
 
     let out = match out_res {
@@ -1013,6 +975,7 @@ pub async fn terminate_database_connection(
 
     let creds = credentials.unwrap_or_default();
     let mut pass_for_redact = creds.password.clone().unwrap_or_default();
+    let sudo = resolve_sudo_context(&state.db, &server_id)?;
 
     let session_arc = state.session_manager
         .get_or_connect(server_id.clone(), state.db.clone(), app_handle.clone())
@@ -1039,7 +1002,7 @@ pub async fn terminate_database_connection(
     };
 
     let script = build_db_script(&creds, default_port, target_db, conn_id_trimmed, body);
-    let out_res = exec_bash_script(&mut session, &script, Duration::from_secs(10)).await;
+    let out_res = exec_bash_script(&mut session, &sudo, &script, Duration::from_secs(10)).await;
     drop(session);
 
     let duration_ms = started.elapsed().as_millis() as i64;
@@ -1112,6 +1075,7 @@ pub async fn get_database_schema_tables(
 
     let creds = credentials.unwrap_or_default();
     let mut pass_for_redact = creds.password.clone().unwrap_or_default();
+    let sudo = resolve_sudo_context(&state.db, &server_id)?;
 
     let session_arc = state.session_manager
         .get_or_connect(server_id.clone(), state.db.clone(), app_handle.clone())
@@ -1156,7 +1120,7 @@ __scc_run_pg_tsv "$SCHEMA_Q"
     };
 
     let script = build_db_script(&creds, default_port, &target_db, "", body);
-    let out_res = exec_bash_script(&mut session, &script, Duration::from_secs(15)).await;
+    let out_res = exec_bash_script(&mut session, &sudo, &script, Duration::from_secs(15)).await;
     drop(session);
 
     let out = match out_res {

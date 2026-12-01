@@ -90,6 +90,7 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
   const [discoveredDbs, setDiscoveredDbs] = useState<string[]>([]);
   const [loadingDbs, setLoadingDbs] = useState(false);
   const [isCustomTargetName, setIsCustomTargetName] = useState(false);
+  const [dbDiscoverError, setDbDiscoverError] = useState<string | null>(null);
 
   // --- Schedules State ---
   const [schedules, setSchedules] = useState<BackupSchedule[]>([]);
@@ -119,6 +120,7 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
   const [schedDiscoveredDbs, setSchedDiscoveredDbs] = useState<string[]>([]);
   const [schedLoadingDbs, setSchedLoadingDbs] = useState(false);
   const [schedIsCustomTargetName, setSchedIsCustomTargetName] = useState(false);
+  const [schedDbDiscoverError, setSchedDbDiscoverError] = useState<string | null>(null);
 
   // --- Cloud Storage State ---
   const [cloudConfigs, setCloudConfigs] = useState<CloudStorageConfig[]>([]);
@@ -205,8 +207,10 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
     if (type !== 'postgres' && type !== 'mysql' && type !== 'redis') return;
     if (isSchedule) {
       setSchedLoadingDbs(true);
+      setSchedDbDiscoverError(null);
     } else {
       setLoadingDbs(true);
+      setDbDiscoverError(null);
     }
     try {
       const dbs = await listServerDatabases(serverId, {
@@ -236,7 +240,12 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
         }
       }
     } catch (err: any) {
-      console.warn('Could not auto-discover server databases:', err);
+      const msg = err?.message || String(err);
+      if (isSchedule) {
+        setSchedDbDiscoverError(msg);
+      } else {
+        setDbDiscoverError(msg);
+      }
     } finally {
       if (isSchedule) {
         setSchedLoadingDbs(false);
@@ -1529,16 +1538,23 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
                     </div>
                   )}
                   {discoveredDbs.length === 0 && !loadingDbs && (targetType === 'postgres' || targetType === 'mysql' || targetType === 'redis') && (
-                    <div className="flex items-center justify-between text-[11px] text-muted-foreground pt-0.5">
-                      <span>No databases detected automatically</span>
-                      <button
-                        type="button"
-                        onClick={() => fetchLiveDatabases(targetType, false)}
-                        className="text-indigo-600 dark:text-indigo-400 hover:underline flex items-center gap-1"
-                      >
-                        <RefreshCw className="h-2.5 w-2.5" />
-                        <span>Retry scan</span>
-                      </button>
+                    <div className="space-y-1.5 pt-0.5">
+                      <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                        <span>No databases detected automatically</span>
+                        <button
+                          type="button"
+                          onClick={() => fetchLiveDatabases(targetType, false)}
+                          className="text-indigo-600 dark:text-indigo-400 hover:underline flex items-center gap-1"
+                        >
+                          <RefreshCw className="h-2.5 w-2.5" />
+                          <span>Retry scan</span>
+                        </button>
+                      </div>
+                      {dbDiscoverError && (
+                        <div className="text-[11px] font-mono text-amber-500 bg-amber-500/10 border border-amber-500/20 rounded px-2 py-1 break-all">
+                          {dbDiscoverError}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
@@ -1818,16 +1834,23 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
                     </div>
                   )}
                   {schedDiscoveredDbs.length === 0 && !schedLoadingDbs && (schedTargetType === 'postgres' || schedTargetType === 'mysql' || schedTargetType === 'redis') && (
-                    <div className="flex items-center justify-between text-[11px] text-muted-foreground pt-0.5">
-                      <span>No databases detected automatically</span>
-                      <button
-                        type="button"
-                        onClick={() => fetchLiveDatabases(schedTargetType, true)}
-                        className="text-indigo-600 dark:text-indigo-400 hover:underline flex items-center gap-1"
-                      >
-                        <RefreshCw className="h-2.5 w-2.5" />
-                        <span>Retry scan</span>
-                      </button>
+                    <div className="space-y-1.5 pt-0.5">
+                      <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                        <span>No databases detected automatically</span>
+                        <button
+                          type="button"
+                          onClick={() => fetchLiveDatabases(schedTargetType, true)}
+                          className="text-indigo-600 dark:text-indigo-400 hover:underline flex items-center gap-1"
+                        >
+                          <RefreshCw className="h-2.5 w-2.5" />
+                          <span>Retry scan</span>
+                        </button>
+                      </div>
+                      {schedDbDiscoverError && (
+                        <div className="text-[11px] font-mono text-amber-500 bg-amber-500/10 border border-amber-500/20 rounded px-2 py-1 break-all">
+                          {schedDbDiscoverError}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>

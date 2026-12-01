@@ -3,10 +3,13 @@ use crate::error::{CommandError, CommandResult};
 use crate::db::{log_activity, ActivityEntry, actions};
 use crate::commands::confirmation::consume_token;
 use serde::{Deserialize, Serialize};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use russh::ChannelMsg;
+use rusqlite::Connection;
 use tokio::time::{timeout, Duration};
 use crate::ssh::client::SshClientHandler;
+use crate::ssh::sudo::{exec_privileged_bash, exec_stdin_bash, resolve_sudo_context, SudoMode};
 use russh::client::Handle;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
@@ -130,47 +133,66 @@ impl<'de> Deserialize<'de> for UploadFileChunkPayload {
     }
 }
 
-/// Helper to execute a command over SSH with a strict timeout and zero server memory footprint
-async fn exec_ssh_command(
+fn is_root_sensitive_path(path: &str) -> bool {
+    let p = path.trim();
+    p == "/root"
+        || p.starts_with("/root/")
+        || p.starts_with("/etc/")
+        || p.starts_with("/var/")
+}
+
+fn looks_like_permission_error(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    lower.contains("permission denied")
+        || lower.contains("permissionerror")
+        || lower.contains("[errno 13]")
+        || lower.contains("operation not permitted")
+        || lower.contains("directory not accessible")
+}
+
+/// Executes a remote file script and automatically elevates via `sudo` for `/root` paths or Permission Denied errors.
+async fn exec_file_cmd(
     session: &mut Handle<SshClientHandler>,
-    cmd: &str,
+    db: &Arc<Mutex<Connection>>,
+    server_id: &str,
+    path_hints: &[&str],
+    script: &str,
+    timeout_secs: u64,
 ) -> Result<String, CommandError> {
-    let mut channel = session.channel_open_session().await
-        .map_err(|e| CommandError::Internal(format!("Failed to open SSH channel: {}", e)))?;
+    let sudo = resolve_sudo_context(db, server_id)?;
+    let force_elevate = sudo.mode == SudoMode::Always
+        || (sudo.should_try_elevate() && path_hints.iter().any(|p| is_root_sensitive_path(p)));
 
-    channel.exec(true, cmd).await
-        .map_err(|e| CommandError::Internal(format!("Failed to exec command '{}': {}", cmd, e)))?;
+    let dur = Duration::from_secs(timeout_secs);
+    let mut out = if force_elevate {
+        exec_privileged_bash(session, &sudo, script, dur).await?
+    } else {
+        exec_stdin_bash(session, script, dur).await?
+    };
 
-    let mut output = String::new();
-    let timeout_duration = Duration::from_secs(45);
-    
-    loop {
-        let msg_future = channel.wait();
-        let msg_opt = match timeout(timeout_duration, msg_future).await {
-            Ok(opt) => opt,
-            Err(_) => {
-                let _ = channel.close().await;
-                return Err(CommandError::Internal("SSH file command timed out".into()));
-            }
-        };
-
-        match msg_opt {
-            Some(ChannelMsg::Data { ref data }) => {
-                output.push_str(&String::from_utf8_lossy(data));
-            }
-            Some(ChannelMsg::ExtendedData { ref data, .. }) => {
-                // Include stderr for diagnostics if output is empty
-                output.push_str(&String::from_utf8_lossy(data));
-            }
-            Some(ChannelMsg::Eof) | Some(ChannelMsg::Close) | None => {
-                break;
-            }
-            _ => {}
+    if !force_elevate && sudo.should_try_elevate() {
+        let combined = out.combined();
+        if out.exit_status.unwrap_or(0) != 0 || looks_like_permission_error(&combined) {
+            out = exec_privileged_bash(session, &sudo, script, dur).await?;
         }
     }
-    
-    let _ = channel.close().await;
-    Ok(output)
+
+    let exit = out.exit_status.unwrap_or(0);
+    let combined = out.combined();
+    if exit != 0 && !out.stdout.contains("\"success\":") {
+        let msg = if combined.trim().is_empty() {
+            format!("Remote file command failed with exit status {}", exit)
+        } else {
+            combined
+        };
+        return Err(CommandError::Internal(msg));
+    }
+
+    if !out.stdout.is_empty() {
+        Ok(out.stdout)
+    } else {
+        Ok(combined)
+    }
 }
 
 /// Helper to execute a command over SSH and stream binary data into its STDIN
@@ -365,7 +387,7 @@ fi
         target_path.replace('"', "\\\"")
     );
 
-    let output = exec_ssh_command(&mut session, &script).await?;
+    let output = exec_file_cmd(&mut session, &state.db, &server_id, &[&target_path], &script, 45).await?;
     let trimmed = output.trim();
     
     // Parse JSON response
@@ -463,7 +485,7 @@ head -c "$LIMIT" "$P" | base64
         limit
     );
 
-    let output = exec_ssh_command(&mut session, &script).await?;
+    let output = exec_file_cmd(&mut session, &state.db, &server_id, &[&path], &script, 45).await?;
     if output.contains("FILE_NOT_FOUND") {
         return Err(CommandError::NotFound(format!("File not found: {}", path)));
     }
@@ -549,7 +571,7 @@ printf '%s' "{}" | base64 -d > "$TMP" && mv "$TMP" "$P"
         b64_payload
     );
 
-    let output = exec_ssh_command(&mut session, &script).await;
+    let output = exec_file_cmd(&mut session, &state.db, &server_id, &[&path], &script, 45).await;
 
     // Audit log
     if let Ok(conn) = state.db.lock() {
@@ -608,7 +630,7 @@ fi
         path.replace('"', "\\\"")
     );
 
-    let output = exec_ssh_command(&mut session, &script).await?;
+    let output = exec_file_cmd(&mut session, &state.db, &server_id, &[&path], &script, 60).await?;
     if output.contains("PATH_NOT_FOUND") {
         return Err(CommandError::NotFound(format!("Remote path not found: {}", path)));
     }
@@ -679,10 +701,10 @@ pub async fn upload_remote_file(
 
     let target_dir = remote_dir.trim_end_matches('/');
     let target_path = format!("{}/{}", target_dir, safe_filename);
-    let tmp_file = format!("{}/.{}.tmp.{}", target_dir, safe_filename, uuid::Uuid::new_v4().simple());
+    let tmp_file = format!("/tmp/.scc_up_{}.{}", safe_filename, uuid::Uuid::new_v4().simple());
 
     let init_cmd = format!("mkdir -p \"{}\" 2>/dev/null || true", target_dir.replace('"', "\\\""));
-    let _ = exec_ssh_command(&mut session, &init_cmd).await?;
+    let _ = exec_file_cmd(&mut session, &state.db, &server_id, &[target_dir], &init_cmd, 15).await?;
 
     let write_cmd = format!("cat > \"{}\"", tmp_file.replace('"', "\\\""));
     let write_res = write_stdin_ssh_command(&mut session, &write_cmd, &file_bytes).await;
@@ -694,9 +716,9 @@ pub async fn upload_remote_file(
             target_path.replace('"', "\\\""),
             target_path.replace('"', "\\\"")
         );
-        exec_ssh_command(&mut session, &finalize_cmd).await
+        exec_file_cmd(&mut session, &state.db, &server_id, &[target_dir, &target_path], &finalize_cmd, 30).await
     } else {
-        let _ = exec_ssh_command(&mut session, &format!("rm -f \"{}\"", tmp_file.replace('"', "\\\""))).await;
+        let _ = exec_file_cmd(&mut session, &state.db, &server_id, &[], &format!("rm -f \"{}\"", tmp_file.replace('"', "\\\"")), 15).await;
         Err(write_res.err().unwrap())
     };
 
@@ -768,23 +790,23 @@ pub async fn upload_remote_file_chunk(
 
     let target_dir = payload.remote_dir.trim_end_matches('/');
     let target_path = format!("{}/{}", target_dir, safe_filename);
-    let tmp_file = format!("{}/.{}.tmp.{}", target_dir, safe_filename, safe_upload_id);
+    let tmp_file = format!("/tmp/.scc_chunk_{}.{}", safe_filename, safe_upload_id);
 
-    // If chunk 0: initialize directory and clear any pre-existing tmp file
+    // If chunk 0: initialize target directory and clear any pre-existing tmp file
     if payload.chunk_index == 0 {
         let init_cmd = format!(
             "mkdir -p \"{}\" 2>/dev/null || true; rm -f \"{}\"",
             target_dir.replace('"', "\\\""),
             tmp_file.replace('"', "\\\"")
         );
-        let _ = exec_ssh_command(&mut session, &init_cmd).await?;
+        let _ = exec_file_cmd(&mut session, &state.db, &payload.server_id, &[target_dir], &init_cmd, 15).await?;
     }
 
     // Append chunk via SSH channel STDIN
     let append_cmd = format!("cat >> \"{}\"", tmp_file.replace('"', "\\\""));
     write_stdin_ssh_command(&mut session, &append_cmd, &chunk_bytes).await?;
 
-    // If final chunk: atomically move tmp file to target and set permissions
+    // If final chunk: atomically move tmp file to target (using sudo if needed) and set permissions
     if payload.chunk_index + 1 >= payload.total_chunks {
         let finalize_cmd = format!(
             "mv -f \"{}\" \"{}\" && chmod 644 \"{}\"",
@@ -792,7 +814,7 @@ pub async fn upload_remote_file_chunk(
             target_path.replace('"', "\\\""),
             target_path.replace('"', "\\\"")
         );
-        let output = exec_ssh_command(&mut session, &finalize_cmd).await;
+        let output = exec_file_cmd(&mut session, &state.db, &payload.server_id, &[target_dir, &target_path], &finalize_cmd, 30).await;
 
         if let Ok(conn) = state.db.lock() {
             log_activity(&conn, ActivityEntry {
@@ -834,14 +856,15 @@ pub async fn cancel_remote_file_upload(
     let safe_upload_id: String = uid.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
     let target_dir = rdir.trim_end_matches('/');
     let tmp_file = format!("{}/.{}.tmp.{}", target_dir, safe_filename, safe_upload_id);
+    let tmp_sys = format!("/tmp/.scc_chunk_{}.{}", safe_filename, safe_upload_id);
 
     let session_arc = state.session_manager
         .get_or_connect(sid.clone(), state.db.clone(), app_handle.clone())
         .await?;
     let mut session = session_arc.lock().await;
 
-    let cleanup_cmd = format!("rm -f \"{}\"", tmp_file.replace('"', "\\\""));
-    let _ = exec_ssh_command(&mut session, &cleanup_cmd).await;
+    let cleanup_cmd = format!("rm -f \"{}\" \"{}\"", tmp_file.replace('"', "\\\""), tmp_sys.replace('"', "\\\""));
+    let _ = exec_file_cmd(&mut session, &state.db, &sid, &[target_dir], &cleanup_cmd, 15).await;
 
     Ok(())
 }
@@ -865,7 +888,7 @@ pub async fn create_remote_directory(
     let mut session = session_arc.lock().await;
 
     let script = format!("mkdir -p \"{}\"", path.replace('"', "\\\""));
-    let output = exec_ssh_command(&mut session, &script).await;
+    let output = exec_file_cmd(&mut session, &state.db, &server_id, &[&path], &script, 45).await;
 
     if let Ok(conn) = state.db.lock() {
         log_activity(&conn, ActivityEntry {
@@ -904,7 +927,7 @@ pub async fn create_remote_file(
         path.replace('"', "\\\""),
         path.replace('"', "\\\"")
     );
-    let output = exec_ssh_command(&mut session, &script).await;
+    let output = exec_file_cmd(&mut session, &state.db, &server_id, &[&path], &script, 45).await;
 
     if let Ok(conn) = state.db.lock() {
         log_activity(&conn, ActivityEntry {
@@ -944,7 +967,7 @@ pub async fn rename_remote_path(
         old_path.replace('"', "\\\""),
         new_path.replace('"', "\\\"")
     );
-    let output = exec_ssh_command(&mut session, &script).await;
+    let output = exec_file_cmd(&mut session, &state.db, &server_id, &[&old_path, &new_path], &script, 45).await;
 
     if let Ok(conn) = state.db.lock() {
         log_activity(&conn, ActivityEntry {
@@ -999,7 +1022,8 @@ pub async fn delete_remote_paths(
 
     let rm_cmd = if recursive { "rm -rf" } else { "rm -f" };
     let script = format!("{} {}", rm_cmd, escaped_paths.join(" "));
-    let output = exec_ssh_command(&mut session, &script).await;
+    let hints: Vec<&str> = paths.iter().map(|p| p.as_str()).collect();
+    let output = exec_file_cmd(&mut session, &state.db, &server_id, &hints, &script, 45).await;
 
     if let Ok(conn) = state.db.lock() {
         log_activity(&conn, ActivityEntry {
@@ -1047,7 +1071,7 @@ pub async fn change_remote_permissions(
         mode,
         path.replace('"', "\\\"")
     );
-    let output = exec_ssh_command(&mut session, &script).await;
+    let output = exec_file_cmd(&mut session, &state.db, &server_id, &[&path], &script, 45).await;
 
     if let Ok(conn) = state.db.lock() {
         log_activity(&conn, ActivityEntry {
@@ -1154,7 +1178,7 @@ fi
         query.replace('"', "\\\"")
     );
 
-    let output = exec_ssh_command(&mut session, &script).await?;
+    let output = exec_file_cmd(&mut session, &state.db, &server_id, &[&path], &script, 45).await?;
     let trimmed = output.trim();
 
     #[derive(Deserialize)]
@@ -1220,7 +1244,9 @@ fi
         src_escaped.join(" ")
     );
 
-    let output = exec_ssh_command(&mut session, &script).await;
+    let mut hints: Vec<&str> = source_paths.iter().map(|s| s.as_str()).collect();
+    hints.push(&destination_dir);
+    let output = exec_file_cmd(&mut session, &state.db, &server_id, &hints, &script, 45).await;
 
     if let Ok(conn) = state.db.lock() {
         log_activity(&conn, ActivityEntry {
@@ -1278,7 +1304,9 @@ fi
         src_escaped.join(" ")
     );
 
-    let output = exec_ssh_command(&mut session, &script).await;
+    let mut hints: Vec<&str> = source_paths.iter().map(|s| s.as_str()).collect();
+    hints.push(&destination_dir);
+    let output = exec_file_cmd(&mut session, &state.db, &server_id, &hints, &script, 60).await;
 
     if let Ok(conn) = state.db.lock() {
         log_activity(&conn, ActivityEntry {
@@ -1356,7 +1384,7 @@ fi
         src_clean
     );
 
-    let output = exec_ssh_command(&mut session, &script).await?;
+    let output = exec_file_cmd(&mut session, &state.db, &server_id, &[&source_path], &script, 45).await?;
     let new_path = output.trim().lines().last().unwrap_or("").trim().to_string();
 
     if let Ok(conn) = state.db.lock() {
@@ -1449,7 +1477,9 @@ tar -czf "$DEST" {}
         )
     };
 
-    let output = exec_ssh_command(&mut session, &script).await;
+    let mut hints: Vec<&str> = source_paths.iter().map(|s| s.as_str()).collect();
+    hints.push(&destination_path);
+    let output = exec_file_cmd(&mut session, &state.db, &server_id, &hints, &script, 120).await;
 
     if let Ok(conn) = state.db.lock() {
         log_activity(&conn, ActivityEntry {
@@ -1531,7 +1561,7 @@ esac
         dest_clean
     );
 
-    let output = exec_ssh_command(&mut session, &script).await;
+    let output = exec_file_cmd(&mut session, &state.db, &server_id, &[&archive_path, &destination_dir], &script, 120).await;
 
     if let Ok(conn) = state.db.lock() {
         log_activity(&conn, ActivityEntry {

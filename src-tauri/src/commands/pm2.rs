@@ -1,6 +1,7 @@
 use crate::AppState;
 use crate::error::{CommandError, CommandResult};
 use crate::db::{log_activity, ActivityEntry, actions};
+use crate::ssh::sudo::{exec_privileged_bash, resolve_sudo_context};
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
 use russh::ChannelMsg;
@@ -94,7 +95,7 @@ pub async fn list_processes(
     app_handle: tauri::AppHandle,
     server_id: String,
 ) -> CommandResult<Vec<Pm2Process>> {
-    let session_arc = state.session_manager
+    let mut session_arc = state.session_manager
         .get_or_connect(server_id.clone(), state.db.clone(), app_handle.clone())
         .await?;
     
@@ -103,35 +104,52 @@ pub async fn list_processes(
         exec_ssh_command(&mut session, "pm2 jlist").await
     };
 
-    let output = match output_res {
-        Ok(out) => out,
+    let output_res = match output_res {
+        Ok(raw) => Ok(raw),
         Err(e) => {
             let err_str = e.to_string();
             if err_str.contains("ConnectFailed") || err_str.contains("Failed to open SSH channel") || err_str.contains("closed") {
                 log::warn!("PM2 SSH channel failed ({}), reconnecting...", err_str);
                 state.session_manager.evict_session(&server_id).await;
-                let new_session_arc = state.session_manager
+                session_arc = state.session_manager
                     .get_or_connect(server_id.clone(), state.db.clone(), app_handle.clone())
                     .await?;
-                let mut new_session = new_session_arc.lock().await;
-                exec_ssh_command(&mut new_session, "pm2 jlist").await?
+                let mut new_session = session_arc.lock().await;
+                exec_ssh_command(&mut new_session, "pm2 jlist").await
             } else {
                 return Err(e);
             }
         }
     };
 
-    if output.trim().is_empty() {
-        return Err(CommandError::Internal("PM2 not found or empty output (ensure PM2 is in PATH)".into()));
-    }
+    let mut parsed: Vec<Pm2JlistEntry> = output_res
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Vec<Pm2JlistEntry>>(&raw).ok())
+        .unwrap_or_default();
 
-    let parsed: Vec<Pm2JlistEntry> = serde_json::from_str(&output).map_err(|_| {
-        if output.contains("command not found") {
-            CommandError::Internal("PM2 not found on this server".into())
-        } else {
-            CommandError::Internal("Failed to parse PM2 output".into())
+    if parsed.is_empty() {
+        if let Ok(sudo) = resolve_sudo_context(&state.db, &server_id) {
+            if sudo.should_try_elevate() {
+                let mut session = session_arc.lock().await;
+                let root_cmd = r#"
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+for PM2_DIR in /root/.pm2 "$HOME/.pm2"; do
+    if [ -d "$PM2_DIR" ]; then
+        PM2_HOME="$PM2_DIR" pm2 jlist 2>/dev/null && exit 0
+    fi
+done
+pm2 jlist 2>/dev/null || true
+"#;
+                if let Ok(priv_out) = exec_privileged_bash(&mut session, &sudo, root_cmd, Duration::from_secs(12)).await {
+                    if let Ok(root_parsed) = serde_json::from_str::<Vec<Pm2JlistEntry>>(priv_out.stdout.trim()) {
+                        if !root_parsed.is_empty() {
+                            parsed = root_parsed;
+                        }
+                    }
+                }
+            }
         }
-    })?;
+    }
 
     let mut result = Vec::new();
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or(Duration::ZERO).as_millis() as u64;
@@ -295,6 +313,33 @@ async fn execute_pm2_action(
         }
     }
 
+    let needs_root_retry = match &result {
+        Err(_) => true,
+        Ok(out) => {
+            let lower = out.to_lowercase();
+            lower.contains("[pm2][error]") || lower.contains("not found") || lower.contains("permission denied") || lower.contains("eacces")
+        }
+    };
+
+    if needs_root_retry {
+        if let Ok(sudo) = resolve_sudo_context(&state.db, &server_id) {
+            if sudo.should_try_elevate() {
+                let mut session = session_arc.lock().await;
+                let priv_cmd = format!(
+                    "export PATH=\"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH\"; export PM2_HOME=\"/root/.pm2\"; {}",
+                    cmd
+                );
+                if let Ok(priv_out) = exec_privileged_bash(&mut session, &sudo, &priv_cmd, Duration::from_secs(15)).await {
+                    if priv_out.exit_status.unwrap_or(0) == 0 {
+                        result = Ok(priv_out.stdout);
+                    } else {
+                        result = Err(CommandError::Internal(priv_out.combined()));
+                    }
+                }
+            }
+        }
+    }
+
     // Stage 5: Audit log
     let status = if result.is_ok() { "success" } else { "failed" };
     let detail = result.as_ref().err().map(|e| e.to_string());
@@ -346,6 +391,21 @@ pub async fn tail_process_log(
             if let Ok(new_session_arc) = state.session_manager.get_or_connect(server_id.clone(), state.db.clone(), app_handle.clone()).await {
                 let mut new_session = new_session_arc.lock().await;
                 result = exec_ssh_command(&mut new_session, &cmd).await;
+            }
+        }
+    }
+
+    let need_root_tail = log_path.trim().starts_with("/root/")
+        || result.as_ref().map(|s| s.contains("Permission denied") || s.trim().is_empty()).unwrap_or(true);
+    if need_root_tail {
+        if let Ok(sudo) = resolve_sudo_context(&state.db, &server_id) {
+            if sudo.should_try_elevate() {
+                let mut session = session_arc.lock().await;
+                if let Ok(priv_out) = exec_privileged_bash(&mut session, &sudo, &cmd, Duration::from_secs(10)).await {
+                    if priv_out.exit_status.unwrap_or(0) == 0 && !priv_out.stdout.is_empty() {
+                        result = Ok(priv_out.stdout);
+                    }
+                }
             }
         }
     }

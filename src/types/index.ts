@@ -1,6 +1,15 @@
 export type Environment = 'production' | 'staging' | 'dev';
 export type ServerStatus = 'online' | 'degraded' | 'offline' | 'unknown';
 export type AuthMethod = 'password' | 'private_key' | 'ssh_agent' | 'password_key';
+export type SudoMode = 'auto' | 'always' | 'off';
+
+export interface SudoTestResult {
+  can_elevate: boolean;
+  is_root: boolean;
+  method: string;
+  sudo_mode: string;
+  message: string;
+}
 
 export interface CreateCredentialPayload {
   server_id: string;
@@ -43,6 +52,8 @@ export interface Server {
   created_at: string;
   updated_at: string;
   tags?: string[];
+  sudo_mode?: SudoMode;
+  has_sudo_password?: boolean;
 }
 
 export interface ServerTag {

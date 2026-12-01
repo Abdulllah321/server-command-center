@@ -1,8 +1,8 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { createServer, createCredential, deleteServer, type CreateCredentialPayload, type Server } from '@/lib/tauri-client';
+import { createServer, createCredential, deleteServer, type CreateCredentialPayload, type CreateServerPayload } from '@/lib/tauri-client';
 
 interface CreateServerFlowParams {
-  server: Omit<Server, 'id' | 'status' | 'last_checked_at' | 'created_at' | 'updated_at'>;
+  server: CreateServerPayload;
   credential: Omit<CreateCredentialPayload, 'server_id'>;
 }
 

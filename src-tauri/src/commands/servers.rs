@@ -10,9 +10,10 @@ pub async fn list_servers(state: tauri::State<'_, AppState>) -> CommandResult<Ve
     let conn = state.db.lock().map_err(|_| CommandError::Internal("Lock poisoned".into()))?;
     
     // 1. Fetch servers
-    let mut stmt = conn.prepare("SELECT id, name, hostname, ssh_port, username, os, provider, environment, description, status, last_checked_at, created_at, updated_at FROM servers")?;
+    let mut stmt = conn.prepare("SELECT id, name, hostname, ssh_port, username, os, provider, environment, description, status, last_checked_at, created_at, updated_at, COALESCE(sudo_mode, 'auto'), COALESCE(has_sudo_password, 0) FROM servers")?;
     
     let mut servers: Vec<Server> = stmt.query_map([], |row| {
+        let has_sudo_int: i64 = row.get(14)?;
         Ok(Server {
             id: row.get(0)?,
             name: row.get(1)?,
@@ -28,6 +29,8 @@ pub async fn list_servers(state: tauri::State<'_, AppState>) -> CommandResult<Ve
             created_at: row.get(11)?,
             updated_at: row.get(12)?,
             tags: Some(Vec::new()),
+            sudo_mode: row.get(13)?,
+            has_sudo_password: has_sudo_int != 0,
         })
     })?.filter_map(Result::ok).collect();
 
@@ -58,9 +61,10 @@ pub async fn get_server(state: tauri::State<'_, AppState>, id: String) -> Comman
 
     let conn = state.db.lock().map_err(|_| CommandError::Internal("Lock poisoned".into()))?;
     
-    let mut stmt = conn.prepare("SELECT id, name, hostname, ssh_port, username, os, provider, environment, description, status, last_checked_at, created_at, updated_at FROM servers WHERE id = ?1")?;
+    let mut stmt = conn.prepare("SELECT id, name, hostname, ssh_port, username, os, provider, environment, description, status, last_checked_at, created_at, updated_at, COALESCE(sudo_mode, 'auto'), COALESCE(has_sudo_password, 0) FROM servers WHERE id = ?1")?;
     
     let mut server = stmt.query_row([&id], |row| {
+        let has_sudo_int: i64 = row.get(14)?;
         Ok(Server {
             id: row.get(0)?,
             name: row.get(1)?,
@@ -76,6 +80,8 @@ pub async fn get_server(state: tauri::State<'_, AppState>, id: String) -> Comman
             created_at: row.get(11)?,
             updated_at: row.get(12)?,
             tags: Some(Vec::new()),
+            sudo_mode: row.get(13)?,
+            has_sudo_password: has_sudo_int != 0,
         })
     }).map_err(|e| match e {
         rusqlite::Error::QueryReturnedNoRows => CommandError::NotFound(format!("Server {} not found", id)),
@@ -93,7 +99,7 @@ pub async fn get_server(state: tauri::State<'_, AppState>, id: String) -> Comman
 }
 
 #[tauri::command]
-pub async fn create_server(state: tauri::State<'_, AppState>, server: ServerPayload) -> CommandResult<Server> {
+pub async fn create_server(state: tauri::State<'_, AppState>, mut server: ServerPayload) -> CommandResult<Server> {
     // 1. Validate
     if server.name.is_empty() {
         return Err(CommandError::Validation("Server name cannot be empty".into()));
@@ -104,6 +110,16 @@ pub async fn create_server(state: tauri::State<'_, AppState>, server: ServerPayl
 
     let start = Instant::now();
     let id = Uuid::new_v4().to_string();
+    let sudo_mode = crate::ssh::sudo::SudoMode::from_str(server.sudo_mode.as_deref().unwrap_or("auto")).as_str().to_string();
+    let sudo_pw_opt = server.sudo_password.take().filter(|p| !p.is_empty());
+    let mut has_sudo_password = false;
+
+    if let Some(mut sudo_pw) = sudo_pw_opt {
+        let store_res = crate::secrets::keychain::store_secret(&crate::ssh::sudo::sudo_keychain_ref(&id), &sudo_pw);
+        zeroize::Zeroize::zeroize(&mut sudo_pw);
+        store_res?;
+        has_sudo_password = true;
+    }
 
     {
         let mut conn = state.db.lock().map_err(|_| CommandError::Internal("Lock poisoned".into()))?;
@@ -111,8 +127,8 @@ pub async fn create_server(state: tauri::State<'_, AppState>, server: ServerPayl
 
         let res = (|| -> Result<(), rusqlite::Error> {
             tx.execute(
-                "INSERT INTO servers (id, name, hostname, ssh_port, username, os, provider, environment, description, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, datetime('now'), datetime('now'))",
+                "INSERT INTO servers (id, name, hostname, ssh_port, username, os, provider, environment, description, sudo_mode, has_sudo_password, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, datetime('now'), datetime('now'))",
                 rusqlite::params![
                     &id,
                     &server.name,
@@ -122,7 +138,9 @@ pub async fn create_server(state: tauri::State<'_, AppState>, server: ServerPayl
                     &server.os,
                     &server.provider,
                     &server.environment,
-                    &server.description
+                    &server.description,
+                    &sudo_mode,
+                    if has_sudo_password { 1 } else { 0 },
                 ],
             )?;
 
@@ -156,6 +174,9 @@ pub async fn create_server(state: tauri::State<'_, AppState>, server: ServerPayl
             }
         } else {
             let _ = tx.rollback();
+            if has_sudo_password {
+                let _ = crate::secrets::keychain::delete_secret(&crate::ssh::sudo::sudo_keychain_ref(&id));
+            }
         }
         
         // Audit log
@@ -177,12 +198,25 @@ pub async fn create_server(state: tauri::State<'_, AppState>, server: ServerPayl
 }
 
 #[tauri::command]
-pub async fn update_server(state: tauri::State<'_, AppState>, id: String, updates: ServerUpdatePayload) -> CommandResult<Server> {
+pub async fn update_server(state: tauri::State<'_, AppState>, id: String, mut updates: ServerUpdatePayload) -> CommandResult<Server> {
     if id.is_empty() {
         return Err(CommandError::Validation("Server ID cannot be empty".into()));
     }
 
     let start = Instant::now();
+    let clear_sudo_pw = updates.clear_sudo_password.unwrap_or(false);
+    let new_sudo_pw = updates.sudo_password.take().filter(|p| !p.is_empty());
+    let mut updated_has_sudo_pw: Option<i64> = None;
+
+    if clear_sudo_pw {
+        let _ = crate::secrets::keychain::delete_secret(&crate::ssh::sudo::sudo_keychain_ref(&id));
+        updated_has_sudo_pw = Some(0);
+    } else if let Some(mut sudo_pw) = new_sudo_pw {
+        let store_res = crate::secrets::keychain::store_secret(&crate::ssh::sudo::sudo_keychain_ref(&id), &sudo_pw);
+        zeroize::Zeroize::zeroize(&mut sudo_pw);
+        store_res?;
+        updated_has_sudo_pw = Some(1);
+    }
 
     {
         let mut conn = state.db.lock().map_err(|_| CommandError::Internal("Lock poisoned".into()))?;
@@ -212,6 +246,13 @@ pub async fn update_server(state: tauri::State<'_, AppState>, id: String, update
             }
             if let Some(desc) = &updates.description {
                 tx.execute("UPDATE servers SET description = ?1, updated_at = datetime('now') WHERE id = ?2", [&desc, &id])?;
+            }
+            if let Some(sudo_mode) = &updates.sudo_mode {
+                let normalized_mode = crate::ssh::sudo::SudoMode::from_str(sudo_mode).as_str();
+                tx.execute("UPDATE servers SET sudo_mode = ?1, updated_at = datetime('now') WHERE id = ?2", [normalized_mode, &id])?;
+            }
+            if let Some(has_pw) = updated_has_sudo_pw {
+                tx.execute("UPDATE servers SET has_sudo_password = ?1, updated_at = datetime('now') WHERE id = ?2", rusqlite::params![has_pw, &id])?;
             }
 
             if let Some(tags) = &updates.tags {
@@ -268,6 +309,7 @@ pub async fn delete_server(
     let conn = state.db.lock().map_err(|_| CommandError::Internal("Lock poisoned".into()))?;
 
     // Clean up OS keychain secrets for this server before deleting DB records
+    let _ = crate::secrets::keychain::delete_secret(&crate::ssh::sudo::sudo_keychain_ref(&id));
     if let Ok(mut stmt) = conn.prepare("SELECT auth_method, keychain_ref FROM credentials WHERE server_id = ?1") {
         if let Ok(creds) = stmt.query_map([&id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))) {
             for (auth_method, keychain_ref) in creds.filter_map(Result::ok) {
@@ -298,6 +340,24 @@ pub async fn delete_server(
     Ok(())
 }
 
+#[tauri::command]
+pub async fn test_server_sudo(
+    state: tauri::State<'_, AppState>,
+    app_handle: tauri::AppHandle,
+    server_id: String,
+) -> CommandResult<crate::ssh::sudo::SudoTestResult> {
+    if server_id.trim().is_empty() {
+        return Err(CommandError::Validation("Server ID cannot be empty".into()));
+    }
+
+    let sudo = crate::ssh::sudo::resolve_sudo_context(&state.db, &server_id)?;
+    let session_arc = state.session_manager
+        .get_or_connect(server_id, state.db.clone(), app_handle)
+        .await?;
+    let mut session = session_arc.lock().await;
+    crate::ssh::sudo::test_sudo_access(&mut session, &sudo).await
+}
+
 #[cfg(test)]
 mod tests {
     use rusqlite::Connection;
@@ -307,6 +367,7 @@ mod tests {
         // create tables
         let init_sql = include_str!("../db/migrations/0001_init.sql");
         conn.execute_batch(init_sql).unwrap();
+        conn.execute_batch(include_str!("../db/migrations/0010_server_sudo_mode.sql")).unwrap();
         conn.execute("PRAGMA foreign_keys = ON", []).unwrap();
         
         conn.execute(

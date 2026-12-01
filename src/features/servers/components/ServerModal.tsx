@@ -7,9 +7,9 @@ import { Textarea } from '@/components/ui/textarea';
 import { useCreateServerFlow } from '../api/use-server-mutations';
 import { toast } from 'sonner';
 import { showIpcError } from '@/lib/error-handler';
-import { testDirectConnection, testConnection, updateServer, createCredential } from '@/lib/tauri-client';
+import { testDirectConnection, testConnection, testServerSudo, updateServer, createCredential, type SudoMode, type SudoTestResult } from '@/lib/tauri-client';
 import type { AuthMethod, Environment, Server } from '@/types';
-import { Loader2 } from 'lucide-react';
+import { Loader2, Shield } from 'lucide-react';
 import { useVaultStore } from '@/stores/use-vault-store';
 import { useQueryClient } from '@tanstack/react-query';
 
@@ -33,10 +33,15 @@ export const ServerModal = ({ open, onOpenChange, serverToEdit, onSaved }: Serve
   const [authMethod, setAuthMethod] = useState<AuthMethod>('password');
   const [secretPayload, setSecretPayload] = useState('');
   const [masterPassword, setMasterPassword] = useState('');
+  const [sudoMode, setSudoMode] = useState<SudoMode>('auto');
+  const [sudoPassword, setSudoPassword] = useState('');
+  const [clearSudoPassword, setClearSudoPassword] = useState(false);
 
   const [isTesting, setIsTesting] = useState(false);
+  const [isTestingSudo, setIsTestingSudo] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [testResult, setTestResult] = useState<{ success: boolean; message: string } | null>(null);
+  const [sudoTestResult, setSudoTestResult] = useState<SudoTestResult | null>(null);
 
   const createFlow = useCreateServerFlow();
 
@@ -52,7 +57,11 @@ export const ServerModal = ({ open, onOpenChange, serverToEdit, onSaved }: Serve
         setAuthMethod('password');
         setSecretPayload('');
         setMasterPassword('');
+        setSudoMode(serverToEdit.sudo_mode || 'auto');
+        setSudoPassword('');
+        setClearSudoPassword(false);
         setTestResult(null);
+        setSudoTestResult(null);
       } else {
         setName('');
         setHostname('');
@@ -63,7 +72,11 @@ export const ServerModal = ({ open, onOpenChange, serverToEdit, onSaved }: Serve
         setAuthMethod('password');
         setSecretPayload('');
         setMasterPassword('');
+        setSudoMode('auto');
+        setSudoPassword('');
+        setClearSudoPassword(false);
         setTestResult(null);
+        setSudoTestResult(null);
       }
     }
   }, [open, serverToEdit]);
@@ -133,6 +146,9 @@ export const ServerModal = ({ open, onOpenChange, serverToEdit, onSaved }: Serve
           username: username.trim(),
           environment,
           tags: tagsArray,
+          sudo_mode: sudoMode,
+          sudo_password: sudoPassword.trim() ? sudoPassword : undefined,
+          clear_sudo_password: clearSudoPassword ? true : undefined,
         });
 
         if (secretPayload.trim() || authMethod === 'ssh_agent') {
@@ -173,6 +189,8 @@ export const ServerModal = ({ open, onOpenChange, serverToEdit, onSaved }: Serve
             environment,
             description: null,
             tags: tagsArray,
+            sudo_mode: sudoMode,
+            ...(sudoPassword.trim() ? { sudo_password: sudoPassword } : {}),
           },
           credential: {
             auth_method: authMethod,
@@ -335,6 +353,105 @@ export const ServerModal = ({ open, onOpenChange, serverToEdit, onSaved }: Serve
               )}
             </div>
           </div>
+
+          {username.trim() !== 'root' && (
+            <div className="border-t border-border pt-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Shield className="h-4 w-4 text-amber-500" />
+                  <h4 className="text-sm font-medium">Root Privilege Escalation (Sudo)</h4>
+                </div>
+                {isEditing && serverToEdit && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={isTestingSudo}
+                    onClick={async () => {
+                      setIsTestingSudo(true);
+                      setSudoTestResult(null);
+                      try {
+                        const res = await testServerSudo(serverToEdit.id);
+                        setSudoTestResult(res);
+                      } catch (err: any) {
+                        setSudoTestResult({
+                          can_elevate: false,
+                          is_root: false,
+                          method: 'failed',
+                          sudo_mode: sudoMode,
+                          message: err?.message || String(err),
+                        });
+                      } finally {
+                        setIsTestingSudo(false);
+                      }
+                    }}
+                    className="h-7 text-xs"
+                  >
+                    {isTestingSudo && <Loader2 className="mr-1.5 h-3 w-3 animate-spin" />}
+                    Test Sudo Access
+                  </Button>
+                )}
+              </div>
+              <p className="text-xs text-muted-foreground leading-relaxed">
+                Required when logging in as a non-root admin user (<code className="text-foreground font-mono">{username || 'user'}</code>) while databases, PM2 apps, backups, or files live under <code className="text-foreground font-mono">/root</code>.
+              </p>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium">Elevation Mode</label>
+                  <Select value={sudoMode} onValueChange={(v) => setSudoMode((v as SudoMode) || 'auto')}>
+                    <SelectTrigger className="h-9 text-xs"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="auto">Auto (Use sudo if root needed)</SelectItem>
+                      <SelectItem value="always">Always Require Root (sudo)</SelectItem>
+                      <SelectItem value="off">Disabled (Unprivileged only)</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-medium">Sudo Password (optional)</label>
+                    {isEditing && serverToEdit?.has_sudo_password && !clearSudoPassword && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setClearSudoPassword(true);
+                          setSudoPassword('');
+                        }}
+                        className="text-[11px] text-amber-500 hover:underline cursor-pointer"
+                      >
+                        Clear saved
+                      </button>
+                    )}
+                  </div>
+                  <Input
+                    type="password"
+                    disabled={clearSudoPassword || sudoMode === 'off'}
+                    placeholder={
+                      clearSudoPassword
+                        ? 'Will clear saved sudo password on Save'
+                        : isEditing && serverToEdit?.has_sudo_password
+                          ? 'Saved in OS Keychain (enter to update)'
+                          : 'Leave blank for NOPASSWD or SSH password'
+                    }
+                    value={sudoPassword}
+                    onChange={e => setSudoPassword(e.target.value)}
+                    className="h-9 text-xs"
+                  />
+                </div>
+              </div>
+
+              {sudoTestResult && (
+                <div className={`p-2.5 rounded text-xs border ${
+                  sudoTestResult.can_elevate
+                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-500'
+                    : 'bg-amber-500/10 border-amber-500/30 text-amber-500'
+                }`}>
+                  {sudoTestResult.message}
+                </div>
+              )}
+            </div>
+          )}
 
           {testResult && (
             <div className={`p-3 rounded text-sm ${testResult.success ? 'bg-green-500/10 text-green-500' : 'bg-destructive/10 text-destructive'}`}>

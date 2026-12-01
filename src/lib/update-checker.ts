@@ -3,7 +3,7 @@
  * Powered by Falah Tech (falah-tech.com)
  */
 
-export const APP_VERSION = '1.3.5';
+export const APP_VERSION = '1.3.6';
 export const GITHUB_REPO = 'Abdulllah321/server-command-center';
 
 export interface DocumentedRelease {
@@ -15,6 +15,21 @@ export interface DocumentedRelease {
 }
 
 export const DOCUMENTED_CHANGELOGS: Record<string, DocumentedRelease> = {
+  'v1.3.6': {
+    summary: 'Non-Root SSH Privilege Escalation (Sudo) & /root Feasibility Upgrade: Enabled full Database Explorer, Backups, Schedules, File Browser (/root), and PM2 functionality when logged into a server as a non-root administrator user.',
+    highlights: [
+      'Automatic & Password-Aware Sudo Engine: Streams commands via SSH stdin (`ssh::sudo`) supporting passwordless sudo (`NOPASSWD`), saved per-server Keychain Sudo Passwords, or automatic SSH login password fallback without exposing secrets in `ps` or logs.',
+      'Database Explorer & Docker Elevation: Removed `[ "$(id -u)" -eq 0 ]` blockers so PostgreSQL peer/socket auth, MySQL `debian.cnf`, Redis `requirepass`, and Docker containers work seamlessly from non-root admin SSH accounts.',
+      'Root-Level Backups & Cron Schedules: Manual backups, `/root/...` folder archives, `/var/backups` destinations, restores, downloads, cloud uploads, and automated cron schedules now execute with root privileges and install cleanly into root crontab.',
+      'Root Directory Access in Files & PM2: Files (SFTP) automatically elevates for `/root`, `/var`, `/etc`, and permission-denied paths; PM2 auto-falls back to `/root/.pm2` when apps run under root.',
+      'Server Sudo Settings & Diagnostics: Added Root Privilege Escalation mode (`Auto`, `Always`, `Disabled`), OS Keychain Sudo Password storage, and a 1-click Test Sudo Access verifier inside Add/Edit Server.'
+    ],
+    fixes: [
+      'Fixed non-root SSH logins failing to list/query PostgreSQL/MySQL/Redis or view `/root` files despite working `sudo -i` in terminal.',
+      'Fixed Backups failing on `/var/backups`, `/root/...` directories, `/var/lib/redis/dump.rdb`, and scheduled root cron backups under non-root accounts.',
+      'Added inline DB auto-discovery error banners inside Backup and Schedule creation dialogs.'
+    ]
+  },
   'v1.3.5': {
     summary: 'Database Explorer & Query Execution Fix: Resolved remote shell quoting bugs that broke PostgreSQL/MySQL/Redis database discovery, query execution, schema inspection, and active connection monitoring, while adding clear error banners and direct Custom Auth/DB override controls.',
     highlights: [
