@@ -3,7 +3,7 @@
  * Powered by Falah Tech (falah-tech.com)
  */
 
-export const APP_VERSION = '1.4.0';
+export const APP_VERSION = '1.4.1';
 export const GITHUB_REPO = 'Abdulllah321/server-command-center';
 
 export interface DocumentedRelease {
@@ -15,6 +15,16 @@ export interface DocumentedRelease {
 }
 
 export const DOCUMENTED_CHANGELOGS: Record<string, DocumentedRelease> = {
+  'v1.4.1': {
+    summary: 'Full-Window Database Studio, Multi-Table Tabs, Inline Editing, Import, Charts & Excel-Style Auto-Summary: Expands Database Explorer into a full-screen multi-table studio with inline CRUD, CSV/JSON/SQL import, quick charts, EXPLAIN profiler, cross-server saved queries, Excel-style Sum/Avg/Min/Max/Count status bar, and Date/Numeric Range column filters.',
+    highlights: [
+      'Full-Window Studio Mode & Multi-Table Tabs: Toggle `Full Window` to expand the Database Workbench across 100% of the screen, and open multiple tables simultaneously as independent tabs with solid sticky headers.',
+      'Inline Cell Edit, Insert & Delete: Edit cells or delete rows directly from the Row/JSON Inspector (Safe-Mode protected PK-scoped UPDATE/DELETE), plus `+ Insert Row` modal.',
+      'CSV / JSON / SQL Import & Quick Charts: Upload or paste `.csv`, `.json`, or `.sql` data into tables, and toggle `Chart` to visualize numeric result columns.',
+      'EXPLAIN Profiler & Saved Queries: 1-click `Explain` (`EXPLAIN ANALYZE` / `EXPLAIN QUERY PLAN`) and cross-server `Saved` queries library.',
+      'Excel-Style Auto-Summary & Date Range Filter: Click any cell (`Shift+Click` for range) or `Σ` on a column header for live `Count`, `Non-Null`, `Distinct`, `Sum`, `Avg`, `Min`, and `Max`, plus `⇄ Range` (`From` – `To`) filtering client-side and via `Push to Server`.'
+    ]
+  },
   'v1.4.0': {
     summary: 'DbGate-Grade Multi-Engine Database Workbench & 1-Click SSH Tunnel Launcher: Expanded Database Explorer to 6 engines (PostgreSQL, MySQL/MariaDB, SQLite, MongoDB, ClickHouse, Redis) with DbGate-style per-column filters, multi-column sorting, server-side WHERE/ORDER BY pushdown, schema-aware SQL autocomplete, Structure/DDL & ER Diagrams, Redis Key Browser, and 1-Click SSH Tunneling for DbGate Desktop/Web.',
     highlights: [
