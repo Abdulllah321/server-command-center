@@ -34,7 +34,14 @@ import {
   FileCode2,
   Sparkles,
   Filter,
-  Columns3
+  Columns3,
+  Maximize2,
+  Minimize2,
+  Upload,
+  BarChart3,
+  Bookmark,
+  BookmarkPlus,
+  Gauge
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -63,6 +70,7 @@ import { TableStructureView } from './TableStructureView';
 import { DatabaseErdView } from './DatabaseErdView';
 import { RedisKeyBrowser } from './RedisKeyBrowser';
 import { DbGateLauncherModal } from './DbGateLauncherModal';
+import { InsertRowModal, ImportDataModal, QuickResultChart } from './DatabaseImportChartModals';
 import { toast } from 'sonner';
 
 interface DatabaseManagerProps {
@@ -225,6 +233,8 @@ const ENGINE_SNIPPETS: Record<DatabaseEngine, QuerySnippet[]> = {
 interface QueryTabItem {
   id: string;
   title: string;
+  kind?: 'query' | 'table';
+  tableRef?: { name: string; schema?: string } | null;
   query: string;
   result: DatabaseQueryResult | null;
   error: string | null;
@@ -232,6 +242,7 @@ interface QueryTabItem {
 
 export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOnline }) => {
   const [activeTab, setActiveTab] = useState<'query' | 'structure' | 'erd' | 'redis_keys' | 'connections' | 'schema'>('query');
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [showSidebar, setShowSidebar] = useState<boolean>(true);
   const [engine, setEngine] = useState<DatabaseEngine>('postgres');
   const [selectedDb, setSelectedDb] = useState<string>('postgres');
@@ -277,6 +288,13 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
   const [showColumnPicker, setShowColumnPicker] = useState<boolean>(false);
   const [activeTable, setActiveTable] = useState<{ name: string; schema?: string } | null>(null);
   const [dbGateModalOpen, setDbGateModalOpen] = useState<boolean>(false);
+  const [insertRowModalOpen, setInsertRowModalOpen] = useState<boolean>(false);
+  const [importModalOpen, setImportModalOpen] = useState<boolean>(false);
+  const [showChartView, setShowChartView] = useState<boolean>(false);
+  const [editingCellKey, setEditingCellKey] = useState<string | null>(null);
+  const [editingCellDraft, setEditingCellDraft] = useState<string>('');
+  const [savedQueries, setSavedQueries] = useState<{ id: string; name: string; engine: DatabaseEngine; query: string }[]>([]);
+  const [showSavedQueries, setShowSavedQueries] = useState<boolean>(false);
   const [autocompleteOpen, setAutocompleteOpen] = useState<boolean>(false);
   const [autocompletePrefix, setAutocompletePrefix] = useState<string>('');
   const [autocompleteIdx, setAutocompleteIdx] = useState<number>(0);
@@ -310,17 +328,158 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
   const [schemaError, setSchemaError] = useState<string | null>(null);
   const [schemaFilter, setSchemaFilter] = useState<string>('');
 
-  // Load history from localStorage
+  // Load history & global saved queries from localStorage
   useEffect(() => {
     try {
       const stored = localStorage.getItem(`scc_db_history_${serverId}`);
       if (stored) {
         setQueryHistory(JSON.parse(stored));
       }
+      const saved = localStorage.getItem('scc_db_saved_queries_global');
+      if (saved) {
+        setSavedQueries(JSON.parse(saved));
+      }
     } catch {
       // ignore
     }
   }, [serverId]);
+
+  const handleSaveCurrentQuery = () => {
+    const q = queryInput.trim();
+    if (!q) {
+      toast.error('Query is empty');
+      return;
+    }
+    const defaultName = activeTable ? `${activeTable.name} query` : `Saved ${engine.toUpperCase()} query`;
+    const name = window.prompt('Save query as:', defaultName);
+    if (!name || !name.trim()) return;
+    const entry = {
+      id: `sq-${Date.now()}`,
+      name: name.trim(),
+      engine,
+      query: q,
+    };
+    setSavedQueries((prev) => {
+      const next = [entry, ...prev].slice(0, 100);
+      try {
+        localStorage.setItem('scc_db_saved_queries_global', JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+    toast.success(`Saved "${entry.name}"`);
+  };
+
+  const handleDeleteSavedQuery = (id: string) => {
+    setSavedQueries((prev) => {
+      const next = prev.filter((s) => s.id !== id);
+      try {
+        localStorage.setItem('scc_db_saved_queries_global', JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const handleExplainQuery = () => {
+    const q = queryInput.trim().replace(/;+\s*$/, '');
+    if (!q) {
+      toast.error('Enter a SQL query to profile');
+      return;
+    }
+    if (engine === 'redis' || engine === 'mongodb') {
+      toast.info('EXPLAIN is supported for SQL engines (PostgreSQL, MySQL, SQLite, ClickHouse).');
+      return;
+    }
+    const explainSql =
+      engine === 'postgres'
+        ? `EXPLAIN (ANALYZE, BUFFERS) ${q};`
+        : engine === 'sqlite'
+          ? `EXPLAIN QUERY PLAN ${q};`
+          : `EXPLAIN ${q};`;
+    handleRunQuery(explainSql);
+  };
+
+  const executeMutationAndRefresh = async (sql: string) => {
+    await handleRunQuery(sql);
+    if (activeTable) {
+      const q = queryTabs.find((t) => t.id === activeQueryTabId)?.query;
+      if (q && q.trim().toUpperCase().startsWith('SELECT')) {
+        await handleRunQuery(q);
+      }
+    }
+  };
+
+  const handleUpdateInspectedCell = async (colName: string, newValRaw: string) => {
+    if (!activeTable || !inspectedRow || !queryResult) return;
+    if (engine !== 'postgres' && engine !== 'mysql' && engine !== 'sqlite') {
+      toast.info('Inline SQL cell editing is supported for PostgreSQL, MySQL, and SQLite.');
+      return;
+    }
+    const quoteIdent = (id: string) =>
+      engine === 'mysql' ? `\`${id.replace(/`/g, '``')}\`` : `"${id.replace(/"/g, '""')}"`;
+    const tblIdent =
+      engine === 'postgres' && activeTable.schema && activeTable.schema !== 'public'
+        ? `${quoteIdent(activeTable.schema)}.${quoteIdent(activeTable.name)}`
+        : quoteIdent(activeTable.name);
+
+    const pkCol =
+      tableStructure?.table_name === activeTable.name
+        ? tableStructure.columns.find((c) => c.is_primary_key)?.name
+        : undefined;
+    const keyCol = pkCol || (queryResult.columns.includes('id') ? 'id' : queryResult.columns[0]);
+    const keyVal = inspectedRow[keyCol];
+    if (keyVal === undefined || keyVal === null) {
+      toast.error(`Cannot identify row: column "${keyCol}" is NULL.`);
+      return;
+    }
+
+    const formatLit = (v: any) => {
+      if (v === null || v === undefined) return 'NULL';
+      if (typeof v === 'number' || typeof v === 'boolean') return String(v);
+      return `'${String(v).replace(/'/g, "''")}'`;
+    };
+    const setSql =
+      newValRaw.trim().toUpperCase() === 'NULL'
+        ? 'NULL'
+        : `'${newValRaw.replace(/'/g, "''")}'`;
+    const sql = `UPDATE ${tblIdent} SET ${quoteIdent(colName)} = ${setSql} WHERE ${quoteIdent(keyCol)} = ${formatLit(keyVal)};`;
+    setEditingCellKey(null);
+    await executeMutationAndRefresh(sql);
+  };
+
+  const handleDeleteInspectedRow = async () => {
+    if (!activeTable || !inspectedRow || !queryResult) return;
+    if (engine !== 'postgres' && engine !== 'mysql' && engine !== 'sqlite') {
+      toast.info('Row deletion is supported for PostgreSQL, MySQL, and SQLite.');
+      return;
+    }
+    const quoteIdent = (id: string) =>
+      engine === 'mysql' ? `\`${id.replace(/`/g, '``')}\`` : `"${id.replace(/"/g, '""')}"`;
+    const tblIdent =
+      engine === 'postgres' && activeTable.schema && activeTable.schema !== 'public'
+        ? `${quoteIdent(activeTable.schema)}.${quoteIdent(activeTable.name)}`
+        : quoteIdent(activeTable.name);
+    const pkCol =
+      tableStructure?.table_name === activeTable.name
+        ? tableStructure.columns.find((c) => c.is_primary_key)?.name
+        : undefined;
+    const keyCol = pkCol || (queryResult.columns.includes('id') ? 'id' : queryResult.columns[0]);
+    const keyVal = inspectedRow[keyCol];
+    if (keyVal === undefined || keyVal === null) {
+      toast.error(`Cannot identify row: column "${keyCol}" is NULL.`);
+      return;
+    }
+    const whereLit =
+      typeof keyVal === 'number' || typeof keyVal === 'boolean'
+        ? String(keyVal)
+        : `'${String(keyVal).replace(/'/g, "''")}'`;
+    const sql = `DELETE FROM ${tblIdent} WHERE ${quoteIdent(keyCol)} = ${whereLit};`;
+    setInspectedRow(null);
+    await executeMutationAndRefresh(sql);
+  };
 
   const saveHistoryEntry = (entry: SavedQueryHistory) => {
     setQueryHistory((prev) => {
@@ -439,8 +598,9 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
   }, [engine]);
 
   // Execute query handler
-  const handleRunQuery = async (queryToRun?: string) => {
+  const handleRunQuery = async (queryToRun?: string, targetTabId?: string) => {
     const q = (queryToRun || queryInput).trim();
+    const effectiveTabId = targetTabId || activeQueryTabId;
     if (!q) {
       toast.error('Query cannot be empty');
       return;
@@ -494,7 +654,7 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
       setCurrentPage(1);
       setQueryTabs((prev) =>
         prev.map((t) =>
-          t.id === activeQueryTabId ? { ...t, query: q, result: res, error: null } : t
+          t.id === effectiveTabId ? { ...t, query: q, result: res, error: null } : t
         )
       );
 
@@ -734,17 +894,25 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
     setQueryInput(found.query);
     setQueryResult(found.result);
     setQueryError(found.error);
+    setActiveTable(found.tableRef || null);
     setSortRules([]);
     setInspectedRow(null);
     setCurrentPage(1);
   };
 
-  const addQueryTab = (title?: string, initialQuery?: string) => {
-    const id = `tab-${Date.now()}`;
+  const addQueryTab = (
+    title?: string,
+    initialQuery?: string,
+    kind: 'query' | 'table' = 'query',
+    tableRef?: { name: string; schema?: string } | null
+  ): string => {
+    const id = `tab-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const q = initialQuery ?? '';
     const nextTab: QueryTabItem = {
       id,
       title: title || `Query ${queryTabs.length + 1}`,
+      kind,
+      tableRef: tableRef || null,
       query: q,
       result: null,
       error: null,
@@ -754,9 +922,11 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
     setQueryInput(q);
     setQueryResult(null);
     setQueryError(null);
+    setActiveTable(tableRef || null);
     setSortRules([]);
     setInspectedRow(null);
     setCurrentPage(1);
+    return id;
   };
 
   const closeQueryTab = (tabId: string, e: React.MouseEvent) => {
@@ -998,10 +1168,22 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
   };
 
   const handleQuickSelectTable = (table: DatabaseTableInfo) => {
-    setActiveTable({ name: table.name, schema: table.schema });
+    const tblRef = { name: table.name, schema: table.schema };
     setColFilters({});
     setSortRules([]);
     setHiddenCols([]);
+    const existingTab = queryTabs.find(
+      (t) => t.kind === 'table' && t.tableRef?.name === table.name && t.tableRef?.schema === table.schema
+    );
+    if (existingTab) {
+      switchQueryTab(existingTab.id);
+      setActiveTab('query');
+      if (!existingTab.result) {
+        handleRunQuery(existingTab.query, existingTab.id);
+      }
+      return;
+    }
+
     let q = '';
     if (engine === 'mysql' || engine === 'clickhouse') {
       q = `SELECT * FROM \`${table.name}\` LIMIT 100;`;
@@ -1013,16 +1195,19 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
       const qualifiedName = table.schema && table.schema !== 'public' ? `"${table.schema}"."${table.name}"` : `"${table.name}"`;
       q = `SELECT * FROM ${qualifiedName} LIMIT 100;`;
     }
-    updateActiveQueryText(q);
-    setQueryTabs((prev) =>
-      prev.map((t) => (t.id === activeQueryTabId ? { ...t, title: table.name, query: q } : t))
-    );
+    const newTabId = addQueryTab(table.name, q, 'table', tblRef);
     setActiveTab('query');
-    handleRunQuery(q);
+    handleRunQuery(q, newTabId);
   };
 
   return (
-    <div className="flex flex-col h-full bg-background overflow-hidden">
+    <div
+      className={
+        isFullscreen
+          ? 'fixed inset-0 z-50 flex flex-col bg-background overflow-hidden'
+          : 'flex flex-col h-full bg-background overflow-hidden'
+      }
+    >
       {/* Top Controls Header */}
       <div className="border-b border-border/60 bg-card/40 p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1376,8 +1561,19 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
             </Button>
           </div>
 
-          {/* Direct DbGate Connection Link */}
+          {/* Direct DbGate Connection Link & Full-Window Studio Toggle */}
           <div className="flex items-center gap-1.5">
+            <Button
+              type="button"
+              variant={isFullscreen ? 'default' : 'outline'}
+              size="sm"
+              onClick={() => setIsFullscreen((v) => !v)}
+              className="h-7 text-[11px] gap-1.5"
+              title={isFullscreen ? 'Exit Full-Window Studio' : 'Expand to Full-Window Database Studio'}
+            >
+              {isFullscreen ? <Minimize2 className="w-3 h-3" /> : <Maximize2 className="w-3 h-3" />}
+              <span>{isFullscreen ? 'Exit Full Window' : 'Full Window'}</span>
+            </Button>
             <Button
               type="button"
               variant="outline"
@@ -1536,6 +1732,30 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
                     </div>
                   </div>
 
+                  {/* Saved Queries Toggle */}
+                  <Button
+                    variant={showSavedQueries ? 'default' : 'outline'}
+                    size="sm"
+                    onClick={() => setShowSavedQueries((v) => !v)}
+                    className="h-6 text-[11px] gap-1 px-2"
+                    title="Cross-server saved queries"
+                  >
+                    <Bookmark className="w-3 h-3 text-emerald-400" />
+                    <span>Saved ({savedQueries.length})</span>
+                  </Button>
+
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={handleSaveCurrentQuery}
+                    className="h-6 text-[11px] gap-1 px-2"
+                    title="Save current query"
+                  >
+                    <BookmarkPlus className="w-3 h-3 text-indigo-400" />
+                    <span>Save</span>
+                  </Button>
+
                   {/* History Toggle */}
                   <Button
                     variant="outline"
@@ -1546,6 +1766,22 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
                     <History className="w-3 h-3 text-sky-400" />
                     <span>History</span>
                   </Button>
+
+                  {/* Explain Profiler */}
+                  {engine !== 'redis' && engine !== 'mongodb' && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={handleExplainQuery}
+                      disabled={isExecutingQuery || !isOnline}
+                      className="h-6 text-[11px] gap-1 px-2"
+                      title="Run EXPLAIN / Query Plan"
+                    >
+                      <Gauge className="w-3 h-3 text-amber-400" />
+                      <span>Explain</span>
+                    </Button>
+                  )}
 
                   {/* Format Button */}
                   <Button
@@ -1687,6 +1923,57 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
                   </div>
                 )}
               </div>
+
+              {/* Collapsible Saved Queries Shelf */}
+              {showSavedQueries && (
+                <div className="border-t border-border bg-muted/20 p-2 max-h-40 overflow-y-auto">
+                  <div className="flex items-center justify-between mb-1.5 px-1">
+                    <span className="text-[11px] font-semibold text-muted-foreground uppercase">
+                      Saved Queries (All Servers)
+                    </span>
+                    <button onClick={() => setShowSavedQueries(false)} className="text-muted-foreground hover:text-foreground">
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  {savedQueries.length === 0 ? (
+                    <p className="text-[11px] text-muted-foreground px-1 py-1">
+                      No saved queries yet. Click &ldquo;Save&rdquo; above to bookmark any query.
+                    </p>
+                  ) : (
+                    <div className="space-y-1">
+                      {savedQueries.map((sq) => (
+                        <div
+                          key={sq.id}
+                          className="flex items-center justify-between gap-2 text-xs px-2 py-1 rounded hover:bg-muted/60"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              updateActiveQueryText(sq.query);
+                              setShowSavedQueries(false);
+                            }}
+                            className="flex items-center gap-2 min-w-0 flex-1 text-left"
+                          >
+                            <Badge variant="outline" className="text-[9px] uppercase px-1 shrink-0">
+                              {sq.engine}
+                            </Badge>
+                            <span className="font-medium text-foreground shrink-0">{sq.name}</span>
+                            <span className="font-mono text-[11px] text-muted-foreground truncate">{sq.query}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteSavedQuery(sq.id)}
+                            className="text-muted-foreground hover:text-rose-400 shrink-0"
+                            title="Delete saved query"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Collapsible History Shelf */}
               {showHistory && (
@@ -1858,6 +2145,46 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
                       )}
                     </div>
 
+                    {activeTable && (engine === 'postgres' || engine === 'mysql' || engine === 'sqlite') && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setInsertRowModalOpen(true)}
+                        className="h-7 text-xs gap-1 px-2 border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/15"
+                        title={`Insert row into ${activeTable.name}`}
+                      >
+                        <Plus className="w-3 h-3" />
+                        <span>Insert Row</span>
+                      </Button>
+                    )}
+
+                    {engine !== 'redis' && engine !== 'mongodb' && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setImportModalOpen(true)}
+                        className="h-7 text-xs gap-1 px-2"
+                        title="Import CSV, JSON, or SQL"
+                      >
+                        <Upload className="w-3 h-3" />
+                        <span className="hidden sm:inline">Import</span>
+                      </Button>
+                    )}
+
+                    <Button
+                      type="button"
+                      variant={showChartView ? 'default' : 'outline'}
+                      size="sm"
+                      onClick={() => setShowChartView((v) => !v)}
+                      className="h-7 text-xs gap-1 px-2"
+                      title="Toggle quick bar chart"
+                    >
+                      <BarChart3 className="w-3 h-3" />
+                      <span className="hidden sm:inline">Chart</span>
+                    </Button>
+
                     <Button variant="outline" size="sm" onClick={copyResults} className="h-7 text-xs gap-1 px-2.5">
                       <Copy className="w-3 h-3" />
                       <span className="hidden sm:inline">Copy</span>
@@ -1905,9 +2232,13 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
                   </div>
                 )}
 
-                {queryResult && queryResult.rows.length > 0 && !isExecutingQuery && (
+                {queryResult && queryResult.rows.length > 0 && !isExecutingQuery && showChartView && (
+                  <QuickResultChart result={queryResult} rows={filteredRows} />
+                )}
+
+                {queryResult && queryResult.rows.length > 0 && !isExecutingQuery && !showChartView && (
                   <table className="w-full text-left text-xs border-collapse">
-                    <thead className="bg-muted/80 sticky top-0 z-10 border-b border-border">
+                    <thead className="bg-card sticky top-0 z-20 border-b border-border shadow-sm">
                       <tr>
                         <th className="py-2 px-3 text-[10px] text-muted-foreground font-mono w-12 border-r border-border/50 text-right">#</th>
                         {visibleColumns.map((col: string) => {
@@ -2058,24 +2389,81 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
                         <div key={k} className="space-y-1">
                           <div className="flex items-center justify-between">
                             <span className="font-mono text-[11px] font-semibold text-sky-400">{k}</span>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                navigator.clipboard.writeText(formatted);
-                                toast.success(`Copied ${k}`);
-                              }}
-                              className="text-[10px] text-muted-foreground hover:text-foreground"
-                            >
-                              Copy
-                            </button>
+                            <div className="flex items-center gap-2">
+                              {activeTable && (engine === 'postgres' || engine === 'mysql' || engine === 'sqlite') && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingCellKey(k);
+                                    setEditingCellDraft(v === null || v === undefined ? 'NULL' : String(v));
+                                  }}
+                                  className="text-[10px] text-indigo-400 hover:underline"
+                                >
+                                  Edit
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  navigator.clipboard.writeText(formatted);
+                                  toast.success(`Copied ${k}`);
+                                }}
+                                className="text-[10px] text-muted-foreground hover:text-foreground"
+                              >
+                                Copy
+                              </button>
+                            </div>
                           </div>
-                          <pre className="rounded bg-black/40 border border-border/60 p-2 font-mono text-[11px] text-foreground whitespace-pre-wrap break-all max-h-40 overflow-auto">
-                            {formatted}
-                          </pre>
+                          {editingCellKey === k ? (
+                            <div className="space-y-1.5">
+                              <Input
+                                value={editingCellDraft}
+                                onChange={(e) => setEditingCellDraft(e.target.value)}
+                                className="h-7 text-[11px] font-mono bg-background"
+                              />
+                              <div className="flex items-center gap-1.5">
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  onClick={() => handleUpdateInspectedCell(k, editingCellDraft)}
+                                  className="h-6 text-[10px] px-2 bg-emerald-600 hover:bg-emerald-500 text-white"
+                                >
+                                  Save (UPDATE)
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="ghost"
+                                  onClick={() => setEditingCellKey(null)}
+                                  className="h-6 text-[10px] px-2"
+                                >
+                                  Cancel
+                                </Button>
+                              </div>
+                            </div>
+                          ) : (
+                            <pre className="rounded bg-black/40 border border-border/60 p-2 font-mono text-[11px] text-foreground whitespace-pre-wrap break-all max-h-40 overflow-auto">
+                              {formatted}
+                            </pre>
+                          )}
                         </div>
                       );
                     })}
                   </div>
+                  {activeTable && (engine === 'postgres' || engine === 'mysql' || engine === 'sqlite') && (
+                    <div className="p-2.5 border-t border-border flex justify-end">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={handleDeleteInspectedRow}
+                        className="h-7 text-[11px] gap-1 border-rose-500/40 text-rose-400 hover:bg-rose-500/15"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        Delete Row
+                      </Button>
+                    </div>
+                  )}
                 </div>
               )}
               </div>
@@ -2472,6 +2860,27 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
         engine={engine}
         database={selectedDb}
         credentials={buildCurrentCreds()}
+      />
+
+      {activeTable && (
+        <InsertRowModal
+          open={insertRowModalOpen}
+          onOpenChange={setInsertRowModalOpen}
+          engine={engine}
+          tableName={activeTable.name}
+          tableSchema={activeTable.schema}
+          columns={queryResult?.columns || []}
+          onExecuteSql={executeMutationAndRefresh}
+        />
+      )}
+
+      <ImportDataModal
+        open={importModalOpen}
+        onOpenChange={setImportModalOpen}
+        engine={engine}
+        tableName={activeTable?.name}
+        tableSchema={activeTable?.schema}
+        onExecuteSql={executeMutationAndRefresh}
       />
     </div>
   );
