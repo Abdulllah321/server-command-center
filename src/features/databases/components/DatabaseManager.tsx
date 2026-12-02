@@ -281,8 +281,17 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
   const [resultFilter, setResultFilter] = useState<string>('');
   const [showColFilters, setShowColFilters] = useState<boolean>(false);
   const [colFilters, setColFilters] = useState<
-    Record<string, { op: 'contains' | 'eq' | 'neq' | 'starts' | 'gt' | 'lt' | 'isnull' | 'notnull'; value: string }>
+    Record<
+      string,
+      {
+        op: 'contains' | 'eq' | 'neq' | 'starts' | 'gt' | 'lt' | 'range' | 'isnull' | 'notnull';
+        value: string;
+        valueTo?: string;
+      }
+    >
   >({});
+  const [selectedSummaryCol, setSelectedSummaryCol] = useState<string | null>(null);
+  const [selectedCellRange, setSelectedCellRange] = useState<{ col: string; startRow: number; endRow: number } | null>(null);
   const [sortRules, setSortRules] = useState<{ col: string; dir: 'asc' | 'desc' }[]>([]);
   const [hiddenCols, setHiddenCols] = useState<string[]>([]);
   const [showColumnPicker, setShowColumnPicker] = useState<boolean>(false);
@@ -990,7 +999,12 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
   const activeColFilterCount = useMemo(
     () =>
       Object.values(colFilters).filter(
-        (f) => f && (f.op === 'isnull' || f.op === 'notnull' || f.value.trim() !== '')
+        (f) =>
+          f &&
+          (f.op === 'isnull' ||
+            f.op === 'notnull' ||
+            f.value.trim() !== '' ||
+            (f.op === 'range' && (f.valueTo || '').trim() !== ''))
       ).length,
     [colFilters]
   );
@@ -1030,8 +1044,16 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
       if (!f) continue;
       const cIdent = quoteIdent(col);
       const esc = f.value.replace(/'/g, "''");
+      const escTo = (f.valueTo || '').replace(/'/g, "''");
       if (f.op === 'isnull') whereClauses.push(`${cIdent} IS NULL`);
       else if (f.op === 'notnull') whereClauses.push(`${cIdent} IS NOT NULL`);
+      else if (f.op === 'range') {
+        if (f.value.trim()) whereClauses.push(`${cIdent} >= '${esc}'`);
+        if ((f.valueTo || '').trim()) {
+          const toBound = /^\d{4}-\d{2}-\d{2}$/.test(escTo.trim()) ? `${escTo.trim()} 23:59:59` : escTo.trim();
+          whereClauses.push(`${cIdent} <= '${toBound}'`);
+        }
+      }
       else if (!f.value.trim()) continue;
       else if (f.op === 'eq') whereClauses.push(`CAST(${cIdent} AS TEXT) = '${esc}'`);
       else if (f.op === 'neq') whereClauses.push(`CAST(${cIdent} AS TEXT) <> '${esc}'`);
@@ -1062,7 +1084,12 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
     }
 
     const activeFilters = Object.entries(colFilters).filter(
-      ([, f]) => f && (f.op === 'isnull' || f.op === 'notnull' || f.value.trim() !== '')
+      ([, f]) =>
+        f &&
+        (f.op === 'isnull' ||
+          f.op === 'notnull' ||
+          f.value.trim() !== '' ||
+          (f.op === 'range' && (f.valueTo || '').trim() !== ''))
     );
     if (activeFilters.length > 0) {
       rows = rows.filter((row: Record<string, any>) =>
@@ -1073,6 +1100,31 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
           if (raw === null || raw === undefined) return false;
           const strVal = String(raw);
           const needle = f.value;
+          if (f.op === 'range') {
+            const fromV = f.value.trim();
+            const toV = (f.valueTo || '').trim();
+            const numRaw = Number(raw);
+            const bothNum =
+              typeof raw === 'number' ||
+              (!Number.isNaN(numRaw) &&
+                (!fromV || !Number.isNaN(Number(fromV))) &&
+                (!toV || !Number.isNaN(Number(toV))));
+            if (bothNum && strVal.trim() !== '') {
+              if (fromV && numRaw < Number(fromV)) return false;
+              if (toV && numRaw > Number(toV)) return false;
+              return true;
+            }
+            const cmpStr = strVal.trim();
+            if (fromV && cmpStr < fromV) return false;
+            if (toV) {
+              const upper = /^\d{4}-\d{2}-\d{2}$/.test(toV) ? `${toV}T23:59:59.999Z` : toV;
+              const cmpNormalized = /^\d{4}-\d{2}-\d{2}$/.test(toV) && cmpStr.length >= 10
+                ? cmpStr.slice(0, 10) <= toV
+                : cmpStr <= upper;
+              if (!cmpNormalized) return false;
+            }
+            return true;
+          }
           if (f.op === 'eq') return strVal.toLowerCase() === needle.toLowerCase();
           if (f.op === 'neq') return strVal.toLowerCase() !== needle.toLowerCase();
           if (f.op === 'starts') return strVal.toLowerCase().startsWith(needle.toLowerCase());
@@ -1104,6 +1156,62 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
     }
     return rows;
   }, [queryResult, resultFilter, colFilters, sortRules]);
+
+  const columnSummaryStats = useMemo(() => {
+    const col = selectedCellRange?.col || selectedSummaryCol;
+    if (!col || filteredRows.length === 0) return null;
+
+    let targetRows = filteredRows;
+    let scopeLabel = `Col: ${col}`;
+    if (selectedCellRange && selectedCellRange.col === col) {
+      const lo = Math.min(selectedCellRange.startRow, selectedCellRange.endRow);
+      const hi = Math.max(selectedCellRange.startRow, selectedCellRange.endRow);
+      targetRows = filteredRows.slice(lo, hi + 1);
+      scopeLabel = `${col} (${targetRows.length} cells)`;
+    }
+
+    const count = targetRows.length;
+    let nonNull = 0;
+    const distinctSet = new Set<string>();
+    let numericCount = 0;
+    let sum = 0;
+    let numMin: number | null = null;
+    let numMax: number | null = null;
+    let strMin: string | null = null;
+    let strMax: string | null = null;
+
+    for (const row of targetRows) {
+      const v = row[col];
+      if (v === null || v === undefined || String(v).trim() === '') continue;
+      nonNull++;
+      const s = String(v).trim();
+      distinctSet.add(s);
+
+      const n = typeof v === 'number' ? v : Number(s);
+      if (!Number.isNaN(n) && s !== '') {
+        numericCount++;
+        sum += n;
+        if (numMin === null || n < numMin) numMin = n;
+        if (numMax === null || n > numMax) numMax = n;
+      }
+      if (strMin === null || s < strMin) strMin = s;
+      if (strMax === null || s > strMax) strMax = s;
+    }
+
+    const isNumeric = nonNull > 0 && numericCount === nonNull;
+    return {
+      col,
+      scopeLabel,
+      count,
+      nonNull,
+      distinct: distinctSet.size,
+      isNumeric,
+      sum: isNumeric ? sum : null,
+      avg: isNumeric && numericCount > 0 ? sum / numericCount : null,
+      min: isNumeric ? String(numMin) : strMin,
+      max: isNumeric ? String(numMax) : strMax,
+    };
+  }, [filteredRows, selectedSummaryCol, selectedCellRange]);
 
   const autocompleteSuggestions = useMemo(() => {
     const q = autocompletePrefix.trim().toLowerCase();
@@ -2251,7 +2359,7 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
                               title="Click to sort (Shift+Click for multi-column sort)"
                               className="py-2 px-3 font-semibold text-foreground border-r border-border/50 whitespace-nowrap cursor-pointer hover:bg-muted select-none"
                             >
-                              <span className="inline-flex items-center gap-1">
+                              <span className="inline-flex items-center gap-1.5">
                                 <span>{col}</span>
                                 {sortRule ? (
                                   <span className="text-[10px] font-mono text-indigo-400">
@@ -2261,6 +2369,22 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
                                 ) : (
                                   <ArrowUpDown className="w-3 h-3 opacity-30" />
                                 )}
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setSelectedCellRange(null);
+                                    setSelectedSummaryCol((prev) => (prev === col ? null : col));
+                                  }}
+                                  className={`ml-0.5 px-1 rounded text-[10px] font-mono transition-colors ${
+                                    selectedSummaryCol === col && !selectedCellRange
+                                      ? 'bg-emerald-500/25 text-emerald-300'
+                                      : 'text-muted-foreground/60 hover:text-emerald-300 hover:bg-muted'
+                                  }`}
+                                  title={`Auto Sum / Avg / Min / Max / Count for ${col}`}
+                                >
+                                  Σ
+                                </button>
                               </span>
                             </th>
                           );
@@ -2301,22 +2425,54 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
                                     <option value="starts">^</option>
                                     <option value="gt">&gt;</option>
                                     <option value="lt">&lt;</option>
+                                    <option value="range">⇄ Range</option>
                                     <option value="isnull">∅</option>
                                     <option value="notnull">!∅</option>
                                   </select>
-                                  {f.op !== 'isnull' && f.op !== 'notnull' && (
-                                    <input
-                                      value={f.value}
-                                      onChange={(e) => {
-                                        setColFilters((prev) => ({
-                                          ...prev,
-                                          [col]: { ...f, value: e.target.value },
-                                        }));
-                                        setCurrentPage(1);
-                                      }}
-                                      placeholder="filter..."
-                                      className="h-6 w-full rounded border border-border bg-background px-1.5 text-[10px] font-mono text-foreground focus:outline-none focus:border-indigo-500"
-                                    />
+                                  {f.op === 'range' ? (
+                                    <div className="flex items-center gap-1 min-w-[170px]">
+                                      <input
+                                        value={f.value}
+                                        onChange={(e) => {
+                                          setColFilters((prev) => ({
+                                            ...prev,
+                                            [col]: { ...f, value: e.target.value },
+                                          }));
+                                          setCurrentPage(1);
+                                        }}
+                                        placeholder="From (YYYY-MM-DD)"
+                                        className="h-6 w-full rounded border border-border bg-background px-1 text-[10px] font-mono text-foreground focus:outline-none focus:border-indigo-500"
+                                      />
+                                      <span className="text-[10px] text-muted-foreground">–</span>
+                                      <input
+                                        value={f.valueTo || ''}
+                                        onChange={(e) => {
+                                          setColFilters((prev) => ({
+                                            ...prev,
+                                            [col]: { ...f, valueTo: e.target.value },
+                                          }));
+                                          setCurrentPage(1);
+                                        }}
+                                        placeholder="To"
+                                        className="h-6 w-full rounded border border-border bg-background px-1 text-[10px] font-mono text-foreground focus:outline-none focus:border-indigo-500"
+                                      />
+                                    </div>
+                                  ) : (
+                                    f.op !== 'isnull' &&
+                                    f.op !== 'notnull' && (
+                                      <input
+                                        value={f.value}
+                                        onChange={(e) => {
+                                          setColFilters((prev) => ({
+                                            ...prev,
+                                            [col]: { ...f, value: e.target.value },
+                                          }));
+                                          setCurrentPage(1);
+                                        }}
+                                        placeholder="filter..."
+                                        className="h-6 w-full rounded border border-border bg-background px-1.5 text-[10px] font-mono text-foreground focus:outline-none focus:border-indigo-500"
+                                      />
+                                    )
                                   )}
                                 </div>
                               </th>
@@ -2342,8 +2498,28 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
                             {visibleColumns.map((col: string) => {
                               const cellVal = row[col];
                               const isNull = cellVal === null || cellVal === undefined;
+                              const globalRowIdx = (currentPage - 1) * pageSize + idx;
+                              const isCellSelected =
+                                (selectedSummaryCol === col && !selectedCellRange) ||
+                                (selectedCellRange?.col === col &&
+                                  globalRowIdx >= Math.min(selectedCellRange.startRow, selectedCellRange.endRow) &&
+                                  globalRowIdx <= Math.max(selectedCellRange.startRow, selectedCellRange.endRow));
                               return (
-                                <td key={col} className="py-1.5 px-3 border-r border-border/40 max-w-xs truncate whitespace-nowrap">
+                                <td
+                                  key={col}
+                                  onClick={(e) => {
+                                    if (e.shiftKey && selectedSummaryCol === col) {
+                                      const anchor = selectedCellRange?.startRow ?? globalRowIdx;
+                                      setSelectedCellRange({ col, startRow: anchor, endRow: globalRowIdx });
+                                    } else {
+                                      setSelectedSummaryCol(col);
+                                      setSelectedCellRange({ col, startRow: globalRowIdx, endRow: globalRowIdx });
+                                    }
+                                  }}
+                                  className={`py-1.5 px-3 border-r border-border/40 max-w-xs truncate whitespace-nowrap ${
+                                    isCellSelected ? 'bg-emerald-500/10' : ''
+                                  }`}
+                                >
                                   {isNull ? (
                                     <span className="text-muted-foreground/40 italic">NULL</span>
                                   ) : typeof cellVal === 'boolean' ? (
@@ -2467,6 +2643,80 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
                 </div>
               )}
               </div>
+
+              {/* Excel / DbGate Auto-Summary Status Bar */}
+              {queryResult && filteredRows.length > 0 && !showChartView && (
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 border-t border-border bg-muted/30 text-[11px] font-mono">
+                  {columnSummaryStats ? (
+                    <div className="flex flex-wrap items-center gap-3">
+                      <Badge variant="outline" className="text-[10px] border-emerald-500/40 text-emerald-300">
+                        Σ {columnSummaryStats.scopeLabel}
+                      </Badge>
+                      <span className="text-muted-foreground">
+                        Count: <strong className="text-foreground">{columnSummaryStats.count.toLocaleString()}</strong>
+                      </span>
+                      <span className="text-muted-foreground">
+                        Non-Null: <strong className="text-foreground">{columnSummaryStats.nonNull.toLocaleString()}</strong>
+                      </span>
+                      <span className="text-muted-foreground">
+                        Distinct: <strong className="text-foreground">{columnSummaryStats.distinct.toLocaleString()}</strong>
+                      </span>
+                      {columnSummaryStats.sum !== null && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            navigator.clipboard.writeText(String(columnSummaryStats.sum));
+                            toast.success('Copied Sum');
+                          }}
+                          className="text-muted-foreground hover:text-foreground"
+                          title="Click to copy Sum"
+                        >
+                          Sum: <strong className="text-emerald-400">{columnSummaryStats.sum.toLocaleString()}</strong>
+                        </button>
+                      )}
+                      {columnSummaryStats.avg !== null && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            navigator.clipboard.writeText(String(Number(columnSummaryStats.avg!.toFixed(4))));
+                            toast.success('Copied Avg');
+                          }}
+                          className="text-muted-foreground hover:text-foreground"
+                          title="Click to copy Avg"
+                        >
+                          Avg: <strong className="text-sky-400">{Number(columnSummaryStats.avg.toFixed(2)).toLocaleString()}</strong>
+                        </button>
+                      )}
+                      {columnSummaryStats.min !== null && (
+                        <span className="text-muted-foreground">
+                          Min: <strong className="text-foreground">{columnSummaryStats.min}</strong>
+                        </span>
+                      )}
+                      {columnSummaryStats.max !== null && (
+                        <span className="text-muted-foreground">
+                          Max: <strong className="text-foreground">{columnSummaryStats.max}</strong>
+                        </span>
+                      )}
+                    </div>
+                  ) : (
+                    <span className="text-muted-foreground">
+                      Tip: Click any cell (Shift+Click for range) or <strong className="text-emerald-400">Σ</strong> on a column header for auto Sum, Avg, Min, Max &amp; Count.
+                    </span>
+                  )}
+                  {columnSummaryStats && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedSummaryCol(null);
+                        setSelectedCellRange(null);
+                      }}
+                      className="text-[10px] text-muted-foreground hover:text-foreground"
+                    >
+                      Clear selection
+                    </button>
+                  )}
+                </div>
+              )}
 
               {/* Pagination Footer */}
               {queryResult && filteredRows.length > pageSize && (
