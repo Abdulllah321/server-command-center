@@ -32,7 +32,9 @@ import {
   ArrowUpDown,
   Plus,
   FileCode2,
-  Sparkles
+  Sparkles,
+  Filter,
+  Columns3
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -60,6 +62,7 @@ import type {
 import { TableStructureView } from './TableStructureView';
 import { DatabaseErdView } from './DatabaseErdView';
 import { RedisKeyBrowser } from './RedisKeyBrowser';
+import { DbGateLauncherModal } from './DbGateLauncherModal';
 import { toast } from 'sonner';
 
 interface DatabaseManagerProps {
@@ -265,8 +268,18 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
   const [queryResult, setQueryResult] = useState<DatabaseQueryResult | null>(null);
   const [queryError, setQueryError] = useState<string | null>(null);
   const [resultFilter, setResultFilter] = useState<string>('');
-  const [sortCol, setSortCol] = useState<string | null>(null);
-  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
+  const [showColFilters, setShowColFilters] = useState<boolean>(false);
+  const [colFilters, setColFilters] = useState<
+    Record<string, { op: 'contains' | 'eq' | 'neq' | 'starts' | 'gt' | 'lt' | 'isnull' | 'notnull'; value: string }>
+  >({});
+  const [sortRules, setSortRules] = useState<{ col: string; dir: 'asc' | 'desc' }[]>([]);
+  const [hiddenCols, setHiddenCols] = useState<string[]>([]);
+  const [showColumnPicker, setShowColumnPicker] = useState<boolean>(false);
+  const [activeTable, setActiveTable] = useState<{ name: string; schema?: string } | null>(null);
+  const [dbGateModalOpen, setDbGateModalOpen] = useState<boolean>(false);
+  const [autocompleteOpen, setAutocompleteOpen] = useState<boolean>(false);
+  const [autocompletePrefix, setAutocompletePrefix] = useState<string>('');
+  const [autocompleteIdx, setAutocompleteIdx] = useState<number>(0);
   const [inspectedRow, setInspectedRow] = useState<Record<string, any> | null>(null);
   const [currentPage, setCurrentPage] = useState<number>(1);
   const pageSize = 25;
@@ -415,7 +428,7 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
     setQueryInput(defaultQ);
     setQueryResult(null);
     setQueryError(null);
-    setSortCol(null);
+    setSortRules([]);
     setInspectedRow(null);
     setQueryTabs((prev) =>
       prev.map((t) =>
@@ -476,7 +489,7 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
       });
 
       setQueryResult(res);
-      setSortCol(null);
+      setSortRules([]);
       setInspectedRow(null);
       setCurrentPage(1);
       setQueryTabs((prev) =>
@@ -721,7 +734,7 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
     setQueryInput(found.query);
     setQueryResult(found.result);
     setQueryError(found.error);
-    setSortCol(null);
+    setSortRules([]);
     setInspectedRow(null);
     setCurrentPage(1);
   };
@@ -741,7 +754,7 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
     setQueryInput(q);
     setQueryResult(null);
     setQueryError(null);
-    setSortCol(null);
+    setSortRules([]);
     setInspectedRow(null);
     setCurrentPage(1);
   };
@@ -799,33 +812,154 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
     }
   };
 
-  // Filtered & sorted rows for query grid
+  const visibleColumns = useMemo(() => {
+    if (!queryResult) return [];
+    return queryResult.columns.filter((c) => !hiddenCols.includes(c));
+  }, [queryResult, hiddenCols]);
+
+  const activeColFilterCount = useMemo(
+    () =>
+      Object.values(colFilters).filter(
+        (f) => f && (f.op === 'isnull' || f.op === 'notnull' || f.value.trim() !== '')
+      ).length,
+    [colFilters]
+  );
+
+  const toggleSortColumn = (col: string, multi: boolean) => {
+    setSortRules((prev) => {
+      const existing = prev.find((r) => r.col === col);
+      if (!multi) {
+        if (!existing) return [{ col, dir: 'asc' }];
+        if (existing.dir === 'asc') return [{ col, dir: 'desc' }];
+        return [];
+      }
+      if (!existing) return [...prev, { col, dir: 'asc' }];
+      if (existing.dir === 'asc') {
+        return prev.map((r) => (r.col === col ? { ...r, dir: 'desc' } : r));
+      }
+      return prev.filter((r) => r.col !== col);
+    });
+  };
+
+  const pushFiltersToServer = () => {
+    if (!activeTable || engine === 'redis' || engine === 'mongodb') {
+      toast.info('Select a SQL table from the Schema Explorer first to push filters to server.');
+      return;
+    }
+    const quoteIdent = (id: string) =>
+      engine === 'mysql' || engine === 'clickhouse'
+        ? `\`${id.replace(/`/g, '``')}\``
+        : `"${id.replace(/"/g, '""')}"`;
+    const tblIdent =
+      engine === 'postgres' && activeTable.schema && activeTable.schema !== 'public'
+        ? `${quoteIdent(activeTable.schema)}.${quoteIdent(activeTable.name)}`
+        : quoteIdent(activeTable.name);
+
+    const whereClauses: string[] = [];
+    for (const [col, f] of Object.entries(colFilters)) {
+      if (!f) continue;
+      const cIdent = quoteIdent(col);
+      const esc = f.value.replace(/'/g, "''");
+      if (f.op === 'isnull') whereClauses.push(`${cIdent} IS NULL`);
+      else if (f.op === 'notnull') whereClauses.push(`${cIdent} IS NOT NULL`);
+      else if (!f.value.trim()) continue;
+      else if (f.op === 'eq') whereClauses.push(`CAST(${cIdent} AS TEXT) = '${esc}'`);
+      else if (f.op === 'neq') whereClauses.push(`CAST(${cIdent} AS TEXT) <> '${esc}'`);
+      else if (f.op === 'starts') whereClauses.push(`CAST(${cIdent} AS TEXT) LIKE '${esc}%'`);
+      else if (f.op === 'gt') whereClauses.push(`${cIdent} > '${esc}'`);
+      else if (f.op === 'lt') whereClauses.push(`${cIdent} < '${esc}'`);
+      else whereClauses.push(`LOWER(CAST(${cIdent} AS TEXT)) LIKE LOWER('%${esc}%')`);
+    }
+
+    const orderClauses = sortRules.map((r) => `${quoteIdent(r.col)} ${r.dir.toUpperCase()}`);
+    const whereSql = whereClauses.length > 0 ? ` WHERE ${whereClauses.join(' AND ')}` : '';
+    const orderSql = orderClauses.length > 0 ? ` ORDER BY ${orderClauses.join(', ')}` : '';
+    const q = `SELECT * FROM ${tblIdent}${whereSql}${orderSql} LIMIT 100;`;
+    updateActiveQueryText(q);
+    handleRunQuery(q);
+  };
+
+  // Filtered & multi-sorted rows for query grid
   const filteredRows = useMemo(() => {
     if (!queryResult) return [];
     let rows = queryResult.rows;
+
     if (resultFilter.trim()) {
       const lower = resultFilter.toLowerCase();
       rows = rows.filter((row: Record<string, any>) =>
         Object.values(row).some((v: any) => String(v ?? '').toLowerCase().includes(lower))
       );
     }
-    if (sortCol) {
+
+    const activeFilters = Object.entries(colFilters).filter(
+      ([, f]) => f && (f.op === 'isnull' || f.op === 'notnull' || f.value.trim() !== '')
+    );
+    if (activeFilters.length > 0) {
+      rows = rows.filter((row: Record<string, any>) =>
+        activeFilters.every(([col, f]) => {
+          const raw = row[col];
+          if (f.op === 'isnull') return raw === null || raw === undefined;
+          if (f.op === 'notnull') return raw !== null && raw !== undefined;
+          if (raw === null || raw === undefined) return false;
+          const strVal = String(raw);
+          const needle = f.value;
+          if (f.op === 'eq') return strVal.toLowerCase() === needle.toLowerCase();
+          if (f.op === 'neq') return strVal.toLowerCase() !== needle.toLowerCase();
+          if (f.op === 'starts') return strVal.toLowerCase().startsWith(needle.toLowerCase());
+          if (f.op === 'gt') return Number(raw) > Number(needle) || strVal > needle;
+          if (f.op === 'lt') return Number(raw) < Number(needle) || strVal < needle;
+          return strVal.toLowerCase().includes(needle.toLowerCase());
+        })
+      );
+    }
+
+    if (sortRules.length > 0) {
       rows = [...rows].sort((a, b) => {
-        const va = a[sortCol];
-        const vb = b[sortCol];
-        if (va === vb) return 0;
-        if (va === null || va === undefined) return 1;
-        if (vb === null || vb === undefined) return -1;
-        if (typeof va === 'number' && typeof vb === 'number') {
-          return sortDir === 'asc' ? va - vb : vb - va;
+        for (const rule of sortRules) {
+          const va = a[rule.col];
+          const vb = b[rule.col];
+          if (va === vb) continue;
+          if (va === null || va === undefined) return 1;
+          if (vb === null || vb === undefined) return -1;
+          let cmp = 0;
+          if (typeof va === 'number' && typeof vb === 'number') {
+            cmp = va - vb;
+          } else {
+            cmp = String(va).toLowerCase().localeCompare(String(vb).toLowerCase());
+          }
+          if (cmp !== 0) return rule.dir === 'asc' ? cmp : -cmp;
         }
-        const sa = String(va).toLowerCase();
-        const sb = String(vb).toLowerCase();
-        return sortDir === 'asc' ? sa.localeCompare(sb) : sb.localeCompare(sa);
+        return 0;
       });
     }
     return rows;
-  }, [queryResult, resultFilter, sortCol, sortDir]);
+  }, [queryResult, resultFilter, colFilters, sortRules]);
+
+  const autocompleteSuggestions = useMemo(() => {
+    const q = autocompletePrefix.trim().toLowerCase();
+    const keywords = [
+      'SELECT', 'FROM', 'WHERE', 'ORDER BY', 'GROUP BY', 'HAVING', 'LIMIT',
+      'INNER JOIN', 'LEFT JOIN', 'COUNT(*)', 'DISTINCT', 'AS', 'AND', 'OR',
+      'IS NULL', 'IS NOT NULL', 'LIKE', 'ILIKE', 'IN', 'BETWEEN',
+    ];
+    const tableNames = (schemaSummary?.tables || []).map((t) => ({
+      label: t.name,
+      kind: 'table' as const,
+    }));
+    const colNames = (tableStructure?.columns || []).map((c) => ({
+      label: c.name,
+      kind: 'column' as const,
+    }));
+    const kwItems = keywords.map((k) => ({ label: k, kind: 'keyword' as const }));
+    const all = [...tableNames, ...colNames, ...kwItems];
+    const dedup = new Map<string, { label: string; kind: 'table' | 'column' | 'keyword' }>();
+    for (const item of all) {
+      if (!dedup.has(item.label)) dedup.set(item.label, item);
+    }
+    const list = Array.from(dedup.values());
+    if (!q) return list.slice(0, 12);
+    return list.filter((i) => i.label.toLowerCase().includes(q)).slice(0, 12);
+  }, [autocompletePrefix, schemaSummary, tableStructure]);
 
   const totalPages = Math.ceil(filteredRows.length / pageSize) || 1;
   const paginatedRows = useMemo(() => {
@@ -864,6 +998,10 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
   };
 
   const handleQuickSelectTable = (table: DatabaseTableInfo) => {
+    setActiveTable({ name: table.name, schema: table.schema });
+    setColFilters({});
+    setSortRules([]);
+    setHiddenCols([]);
     let q = '';
     if (engine === 'mysql' || engine === 'clickhouse') {
       q = `SELECT * FROM \`${table.name}\` LIMIT 100;`;
@@ -1244,31 +1382,9 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
               type="button"
               variant="outline"
               size="sm"
-              onClick={() => {
-                const portMap: Record<DatabaseEngine, number> = {
-                  postgres: 5432,
-                  mysql: 3306,
-                  redis: 6379,
-                  sqlite: 0,
-                  mongodb: 27017,
-                  clickhouse: 9000,
-                };
-                const h = dbHost.trim() || '127.0.0.1';
-                const p = dbPort.trim() || String(portMap[engine]);
-                const u = dbUser.trim() || (engine === 'postgres' ? 'postgres' : engine === 'mysql' ? 'root' : '');
-                const scheme = engine === 'postgres' ? 'postgresql' : engine;
-                const connUri =
-                  engine === 'sqlite'
-                    ? `sqlite://${selectedDb || '/path/to/database.db'}`
-                    : `${scheme}://${u ? `${u}@` : ''}${h}:${p}/${selectedDb}`;
-                navigator.clipboard.writeText(connUri);
-                toast.success('Copied DbGate connection URI', {
-                  description: `${connUri} — Paste in DbGate "Connect via URL" (use Port Tunnels if bound to 127.0.0.1).`,
-                });
-                window.open(`dbgate://open?url=${encodeURIComponent(connUri)}`, '_blank');
-              }}
+              onClick={() => setDbGateModalOpen(true)}
               className="h-7 text-[11px] gap-1.5 border-indigo-500/40 text-indigo-300 hover:bg-indigo-500/15"
-              title="Open or copy connection URI for DbGate Desktop / Web"
+              title="Open 1-Click SSH Tunnel & DbGate Desktop / Web Launcher"
             >
               <Sparkles className="w-3 h-3" />
               <span>Open in DbGate</span>
@@ -1470,22 +1586,106 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
                 </div>
               </div>
 
-              {/* Code Textarea */}
+              {/* Code Textarea + Schema-Aware Autocomplete */}
               <div className="relative">
                 <textarea
                   value={queryInput}
-                  onChange={(e) => updateActiveQueryText(e.target.value)}
-                  onKeyDown={handleKeyDown}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    updateActiveQueryText(val);
+                    const pos = e.target.selectionStart ?? val.length;
+                    const before = val.slice(0, pos);
+                    const wordMatch = before.match(/([a-zA-Z0-9_]+)$/);
+                    if (wordMatch && wordMatch[1].length >= 2) {
+                      setAutocompletePrefix(wordMatch[1]);
+                      setAutocompleteIdx(0);
+                      setAutocompleteOpen(true);
+                    } else {
+                      setAutocompleteOpen(false);
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.ctrlKey && e.code === 'Space') {
+                      e.preventDefault();
+                      setAutocompletePrefix('');
+                      setAutocompleteIdx(0);
+                      setAutocompleteOpen((o) => !o);
+                      return;
+                    }
+                    if (autocompleteOpen && autocompleteSuggestions.length > 0) {
+                      if (e.key === 'ArrowDown') {
+                        e.preventDefault();
+                        setAutocompleteIdx((i) => (i + 1) % autocompleteSuggestions.length);
+                        return;
+                      }
+                      if (e.key === 'ArrowUp') {
+                        e.preventDefault();
+                        setAutocompleteIdx((i) => (i - 1 + autocompleteSuggestions.length) % autocompleteSuggestions.length);
+                        return;
+                      }
+                      if (e.key === 'Tab' || (e.key === 'Enter' && !e.ctrlKey && !e.metaKey)) {
+                        e.preventDefault();
+                        const chosen = autocompleteSuggestions[autocompleteIdx]?.label;
+                        if (chosen) {
+                          const target = e.currentTarget;
+                          const pos = target.selectionStart ?? queryInput.length;
+                          const before = queryInput.slice(0, pos);
+                          const after = queryInput.slice(pos);
+                          const replacedBefore = autocompletePrefix
+                            ? before.replace(new RegExp(`${autocompletePrefix}$`), chosen)
+                            : `${before}${chosen}`;
+                          updateActiveQueryText(`${replacedBefore}${after}`);
+                          setAutocompleteOpen(false);
+                        }
+                        return;
+                      }
+                      if (e.key === 'Escape') {
+                        setAutocompleteOpen(false);
+                        return;
+                      }
+                    }
+                    handleKeyDown(e);
+                  }}
                   placeholder={
                     engine === 'redis'
                       ? 'Enter Redis command (e.g. INFO, DBSIZE, SCAN 0 COUNT 50)...'
                       : engine === 'mongodb'
                         ? "Enter MongoDB JS (e.g. return db.getCollection('users').find({}).limit(20);)..."
-                        : 'Enter SQL query (e.g. SELECT * FROM users LIMIT 10)...'
+                        : 'Enter SQL query (Ctrl+Space for autocomplete, Ctrl+Enter to run)...'
                   }
                   rows={4}
                   className="w-full bg-background p-3 text-xs font-mono text-foreground focus:outline-none resize-y min-h-[90px] border-none"
                 />
+                {autocompleteOpen && autocompleteSuggestions.length > 0 && (
+                  <div className="absolute left-3 bottom-2 translate-y-full z-40 w-64 rounded-lg border border-border bg-popover shadow-xl py-1 max-h-52 overflow-y-auto">
+                    <div className="px-2.5 py-1 text-[10px] uppercase tracking-wider text-muted-foreground border-b border-border/50 flex justify-between">
+                      <span>Autocomplete</span>
+                      <span>Tab / Enter</span>
+                    </div>
+                    {autocompleteSuggestions.map((item, idx) => (
+                      <button
+                        key={item.label}
+                        type="button"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          const replaced = autocompletePrefix
+                            ? queryInput.replace(new RegExp(`${autocompletePrefix}$`), item.label)
+                            : `${queryInput}${item.label}`;
+                          updateActiveQueryText(replaced);
+                          setAutocompleteOpen(false);
+                        }}
+                        className={`w-full px-2.5 py-1.5 text-left text-xs font-mono flex items-center justify-between ${
+                          idx === autocompleteIdx ? 'bg-indigo-500/20 text-foreground' : 'text-muted-foreground hover:bg-muted/40'
+                        }`}
+                      >
+                        <span className="truncate">{item.label}</span>
+                        <Badge variant="outline" className="text-[9px] px-1 py-0 uppercase">
+                          {item.kind}
+                        </Badge>
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {/* Collapsible History Shelf */}
@@ -1568,14 +1768,94 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
                     <div className="relative">
                       <Search className="w-3 h-3 absolute left-2 top-2 text-muted-foreground" />
                       <Input
-                        placeholder="Filter rows..."
+                        placeholder="Quick search..."
                         value={resultFilter}
                         onChange={(e) => {
                           setResultFilter(e.target.value);
                           setCurrentPage(1);
                         }}
-                        className="h-7 text-xs pl-7 w-36 sm:w-48 font-mono"
+                        className="h-7 text-xs pl-7 w-32 sm:w-40 font-mono"
                       />
+                    </div>
+
+                    {/* Per-Column Filter Row Toggle */}
+                    <Button
+                      type="button"
+                      variant={showColFilters || activeColFilterCount > 0 ? 'default' : 'outline'}
+                      size="sm"
+                      onClick={() => setShowColFilters((v) => !v)}
+                      className="h-7 text-xs gap-1 px-2"
+                      title="Toggle DbGate-style per-column filter operators"
+                    >
+                      <Filter className="w-3 h-3" />
+                      <span>Filters</span>
+                      {activeColFilterCount > 0 && (
+                        <Badge variant="secondary" className="px-1 py-0 text-[9px]">
+                          {activeColFilterCount}
+                        </Badge>
+                      )}
+                    </Button>
+
+                    {/* Server-Side WHERE / ORDER BY Pushdown */}
+                    {activeTable && (activeColFilterCount > 0 || sortRules.length > 0) && engine !== 'redis' && engine !== 'mongodb' && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={pushFiltersToServer}
+                        className="h-7 text-xs gap-1 px-2.5 bg-indigo-600 hover:bg-indigo-500 text-white"
+                        title="Re-run query on full remote table using WHERE & ORDER BY"
+                      >
+                        <Play className="w-3 h-3" />
+                        <span>Push to Server</span>
+                      </Button>
+                    )}
+
+                    {/* Column Visibility Picker */}
+                    <div className="relative">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setShowColumnPicker((v) => !v)}
+                        className="h-7 text-xs gap-1 px-2"
+                        title="Show / hide columns"
+                      >
+                        <Columns3 className="w-3 h-3" />
+                        <span className="hidden sm:inline">
+                          Cols ({visibleColumns.length}/{queryResult.columns.length})
+                        </span>
+                      </Button>
+                      {showColumnPicker && (
+                        <div className="absolute right-0 top-full mt-1 w-52 rounded-lg border border-border bg-popover shadow-xl p-2 z-30 max-h-60 overflow-y-auto space-y-1">
+                          <div className="flex items-center justify-between text-[10px] uppercase text-muted-foreground pb-1 border-b border-border/50">
+                            <span>Visible Columns</span>
+                            <button
+                              type="button"
+                              onClick={() => setHiddenCols([])}
+                              className="text-indigo-400 hover:underline"
+                            >
+                              Show All
+                            </button>
+                          </div>
+                          {queryResult.columns.map((c) => {
+                            const visible = !hiddenCols.includes(c);
+                            return (
+                              <label key={c} className="flex items-center gap-2 text-xs font-mono py-0.5 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={visible}
+                                  onChange={() =>
+                                    setHiddenCols((prev) =>
+                                      visible ? [...prev, c] : prev.filter((x) => x !== c)
+                                    )
+                                  }
+                                />
+                                <span className="truncate">{c}</span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
 
                     <Button variant="outline" size="sm" onClick={copyResults} className="h-7 text-xs gap-1 px-2.5">
@@ -1630,26 +1910,89 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
                     <thead className="bg-muted/80 sticky top-0 z-10 border-b border-border">
                       <tr>
                         <th className="py-2 px-3 text-[10px] text-muted-foreground font-mono w-12 border-r border-border/50 text-right">#</th>
-                        {queryResult.columns.map((col: string) => (
-                          <th
-                            key={col}
-                            onClick={() => {
-                              if (sortCol === col) {
-                                setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
-                              } else {
-                                setSortCol(col);
-                                setSortDir('asc');
-                              }
-                            }}
-                            className="py-2 px-3 font-semibold text-foreground border-r border-border/50 whitespace-nowrap cursor-pointer hover:bg-muted select-none"
-                          >
-                            <span className="inline-flex items-center gap-1">
-                              <span>{col}</span>
-                              <ArrowUpDown className={`w-3 h-3 ${sortCol === col ? 'text-indigo-400' : 'opacity-30'}`} />
-                            </span>
-                          </th>
-                        ))}
+                        {visibleColumns.map((col: string) => {
+                          const sortIndex = sortRules.findIndex((r) => r.col === col);
+                          const sortRule = sortIndex >= 0 ? sortRules[sortIndex] : null;
+                          return (
+                            <th
+                              key={col}
+                              onClick={(e) => toggleSortColumn(col, e.shiftKey)}
+                              title="Click to sort (Shift+Click for multi-column sort)"
+                              className="py-2 px-3 font-semibold text-foreground border-r border-border/50 whitespace-nowrap cursor-pointer hover:bg-muted select-none"
+                            >
+                              <span className="inline-flex items-center gap-1">
+                                <span>{col}</span>
+                                {sortRule ? (
+                                  <span className="text-[10px] font-mono text-indigo-400">
+                                    {sortRules.length > 1 ? sortIndex + 1 : ''}
+                                    {sortRule.dir === 'asc' ? '▲' : '▼'}
+                                  </span>
+                                ) : (
+                                  <ArrowUpDown className="w-3 h-3 opacity-30" />
+                                )}
+                              </span>
+                            </th>
+                          );
+                        })}
                       </tr>
+                      {showColFilters && (
+                        <tr className="bg-background/90 border-t border-border/50">
+                          <th className="py-1 px-2 text-center border-r border-border/50">
+                            {activeColFilterCount > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => setColFilters({})}
+                                className="text-[10px] text-rose-400 hover:underline"
+                                title="Clear all column filters"
+                              >
+                                ×
+                              </button>
+                            )}
+                          </th>
+                          {visibleColumns.map((col: string) => {
+                            const f = colFilters[col] || { op: 'contains', value: '' };
+                            return (
+                              <th key={`flt-${col}`} className="py-1 px-1.5 border-r border-border/50 font-normal">
+                                <div className="flex items-center gap-1 min-w-[120px]">
+                                  <select
+                                    value={f.op}
+                                    onChange={(e) =>
+                                      setColFilters((prev) => ({
+                                        ...prev,
+                                        [col]: { ...f, op: e.target.value as any },
+                                      }))
+                                    }
+                                    className="h-6 rounded border border-border bg-background text-[10px] font-mono px-1 text-muted-foreground"
+                                  >
+                                    <option value="contains">~</option>
+                                    <option value="eq">=</option>
+                                    <option value="neq">!=</option>
+                                    <option value="starts">^</option>
+                                    <option value="gt">&gt;</option>
+                                    <option value="lt">&lt;</option>
+                                    <option value="isnull">∅</option>
+                                    <option value="notnull">!∅</option>
+                                  </select>
+                                  {f.op !== 'isnull' && f.op !== 'notnull' && (
+                                    <input
+                                      value={f.value}
+                                      onChange={(e) => {
+                                        setColFilters((prev) => ({
+                                          ...prev,
+                                          [col]: { ...f, value: e.target.value },
+                                        }));
+                                        setCurrentPage(1);
+                                      }}
+                                      placeholder="filter..."
+                                      className="h-6 w-full rounded border border-border bg-background px-1.5 text-[10px] font-mono text-foreground focus:outline-none focus:border-indigo-500"
+                                    />
+                                  )}
+                                </div>
+                              </th>
+                            );
+                          })}
+                        </tr>
+                      )}
                     </thead>
                     <tbody className="divide-y divide-border/40 font-mono text-[11px]">
                       {paginatedRows.map((row: Record<string, any>, idx: number) => {
@@ -1665,7 +2008,7 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
                             <td className="py-1.5 px-3 text-[10px] text-muted-foreground/70 border-r border-border/40 text-right select-none">
                               {rowNum}
                             </td>
-                            {queryResult.columns.map((col: string) => {
+                            {visibleColumns.map((col: string) => {
                               const cellVal = row[col];
                               const isNull = cellVal === null || cellVal === undefined;
                               return (
@@ -2121,6 +2464,15 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
         )}
       </div>
       </div>
+
+      <DbGateLauncherModal
+        open={dbGateModalOpen}
+        onOpenChange={setDbGateModalOpen}
+        serverId={serverId}
+        engine={engine}
+        database={selectedDb}
+        credentials={buildCurrentCreds()}
+      />
     </div>
   );
 };
