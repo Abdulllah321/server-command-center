@@ -4,6 +4,18 @@ All notable changes to **Server Command Center** are documented here. Individual
 
 ---
 
+## [v1.5.3](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.5.3) — 2026-12-02
+*Full notes: [v1.5.3.md](./v1.5.3.md)*
+
+In-Place Editing for Running Backup Cron Schedules: Edit any active or paused server backup cron job directly from Server Backups or Fleet Backup Orchestrator—updating cron timing, timezone, database target, dump format, retention, and cloud sync settings atomically while preserving Keychain DB credentials.
+
+### Highlights
+- Edit Server Backup Cron Schedules: Click the new Edit button on any schedule card in `Backups -> Server Cron Schedules` to modify its name, cron expression, timezone, target DB/directory, dump format, retention, or cloud sync.
+- Edit Fleet Backup Schedules: Click Edit on any row in `System Configuration -> Fleet Backup Schedules` to load it into the policy editor and save updates in place.
+- Atomic Remote Script & Crontab Update: Regenerates `/var/scripts/scc_backup_<id>.sh`, updates the remote crontab entry, and preserves existing Keychain DB passwords when left blank.
+
+---
+
 ## [v1.5.2](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.5.2) — 2026-12-02
 *Full notes: [v1.5.2.md](./v1.5.2.md)*
 

@@ -413,7 +413,11 @@ export interface BackupSchedule {
   cron_expression: string;
   destination_dir: string;
   retention_count: number;
+  db_user?: string | null;
   has_db_password?: boolean;
+  db_host?: string | null;
+  db_port?: number | null;
+  custom_command?: string | null;
   cloud_provider: 'none' | 's3' | 'dropbox';
   storage_provider?: 'none' | 's3' | 'dropbox' | string;
   storage_config?: string | null;
@@ -589,6 +593,22 @@ export const createBackupSchedule = async (options: CreateBackupScheduleOptions)
     }
   });
   return normalizeBackupSchedule(created);
+};
+
+export const updateBackupSchedule = async (
+  scheduleId: string,
+  options: CreateBackupScheduleOptions
+): Promise<BackupSchedule> => {
+  const updated = await invoke<any>('update_backup_schedule', {
+    serverId: options.server_id,
+    scheduleId,
+    options: {
+      ...options,
+      storage_provider: options.storage_provider || options.cloud_provider,
+      storage_config: options.storage_config,
+    },
+  });
+  return normalizeBackupSchedule(updated);
 };
 
 export const toggleBackupSchedule = async (scheduleId: string, enabled: boolean, serverId?: string): Promise<BackupSchedule> => {

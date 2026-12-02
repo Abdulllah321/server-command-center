@@ -14,6 +14,7 @@ import {
   requestConfirmation, 
   listBackupSchedules,
   createBackupSchedule,
+  updateBackupSchedule,
   toggleBackupSchedule,
   deleteBackupSchedule,
   runBackupScheduleNow,
@@ -51,7 +52,8 @@ import {
   CloudUpload,
   Play,
   ShieldCheck,
-  Check
+  Check,
+  Edit3
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useNavigate } from 'react-router-dom';
@@ -107,6 +109,7 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
   const [schedules, setSchedules] = useState<BackupSchedule[]>([]);
   const [loadingSchedules, setLoadingSchedules] = useState(false);
   const [scheduleModalOpen, setScheduleModalOpen] = useState(false);
+  const [editingScheduleId, setEditingScheduleId] = useState<string | null>(null);
   const [creatingSchedule, setCreatingSchedule] = useState(false);
   const [runningScheduleId, setRunningScheduleId] = useState<string | null>(null);
 
@@ -474,14 +477,17 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
         cloud_path_template: schedCloudPathTemplate.trim() || '{root}/{server}/{datetime}',
         dump_format: schedDumpFormat,
         timezone: schedTimezone,
-        enabled: true,
+        enabled: editingScheduleId ? undefined : true,
       };
 
-      const sched = await createBackupSchedule(opts);
-      toast.success('Server cron schedule created!', {
-        description: `Autonomous cron job injected into server: ${sched.cron_expression}`,
+      const sched = editingScheduleId
+        ? await updateBackupSchedule(editingScheduleId, opts)
+        : await createBackupSchedule(opts);
+      toast.success(editingScheduleId ? 'Server cron schedule updated!' : 'Server cron schedule created!', {
+        description: `Autonomous cron job synced on server: ${sched.cron_expression}`,
       });
       setScheduleModalOpen(false);
+      setEditingScheduleId(null);
       setSchedName('');
       setSchedTargetName('');
       setSchedDbUser('');
@@ -491,10 +497,44 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
       setSchedShowAdvancedDb(false);
       loadSchedules();
     } catch (err: any) {
-      toast.error('Failed to create server schedule', { description: err.message || String(err) });
+      toast.error(editingScheduleId ? 'Failed to update server schedule' : 'Failed to create server schedule', { description: err.message || String(err) });
     } finally {
       setCreatingSchedule(false);
     }
+  };
+
+  const openEditSchedule = (s: BackupSchedule) => {
+    setEditingScheduleId(s.id);
+    setSchedName(s.name || '');
+    setSchedTargetType((s.target_type as any) || 'postgres');
+    setSchedTargetName(s.target_name || '');
+    const expr = (s.cron_expression || '0 3,15 * * *').trim();
+    if (expr === '0 3,15 * * *') setSchedCronPreset('twice_daily_3_15');
+    else if (expr === '0 2,14 * * *') setSchedCronPreset('twice_daily_2_14');
+    else if (expr === '0 3 * * *') setSchedCronPreset('daily');
+    else if (expr === '0 */6 * * *') setSchedCronPreset('every_6h');
+    else if (expr === '0 * * * *') setSchedCronPreset('hourly');
+    else if (expr === '0 2 * * 0') setSchedCronPreset('weekly');
+    else setSchedCronPreset('custom');
+    setSchedCustomCron(expr);
+    setSchedTimezone(s.timezone || 'Asia/Karachi');
+    setSchedDestinationDir(s.destination_dir || '/var/backups');
+    setSchedRetention(s.retention_count ?? 7);
+    const prov = ((s.cloud_provider || s.storage_provider || 'none').toLowerCase()) as 'none' | 's3' | 'dropbox';
+    setSchedCloudProvider(prov);
+    setSchedCloudConfigId(s.cloud_config_id || '');
+    setSchedDeleteLocalAfterUpload(Boolean(s.delete_local_after_upload));
+    setSchedCloudRetentionCount(s.cloud_retention_count ?? 7);
+    setSchedOrganizeByServerDate(s.organize_by_server_date ?? true);
+    setSchedCloudPathTemplate(s.cloud_path_template || '{root}/{server}/{datetime}');
+    setSchedDumpFormat((s.dump_format as 'sql' | 'sql.gz') || 'sql');
+    setSchedDbUser(s.db_user || '');
+    setSchedDbPassword('');
+    setSchedDbHost(s.db_host || '');
+    setSchedDbPort(s.db_port ? String(s.db_port) : '');
+    setSchedCustomCommand(s.custom_command || '');
+    setSchedShowAdvancedDb(Boolean(s.db_user || s.db_host || s.db_port));
+    setScheduleModalOpen(true);
   };
 
   const handleToggleSchedule = async (schedule: BackupSchedule) => {
@@ -1086,6 +1126,7 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
                 size="sm" 
                 className="bg-indigo-600 hover:bg-indigo-500 text-white font-medium shadow-sm"
                 onClick={() => {
+                  setEditingScheduleId(null);
                   setSchedName('');
                   setSchedTargetName('');
                   setSchedCronPreset('twice_daily_3_15');
@@ -1228,6 +1269,17 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
                             <Play className="h-3.5 w-3.5 mr-1.5" />
                           )}
                           {isRunning ? 'Running Script...' : 'Run Now'}
+                        </Button>
+
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="h-8 text-xs border-border text-foreground hover:bg-accent"
+                          onClick={() => openEditSchedule(s)}
+                          title="Edit this backup schedule and update remote script & crontab"
+                        >
+                          <Edit3 className="h-3.5 w-3.5 mr-1.5" />
+                          Edit
                         </Button>
 
                         {/* Delete Schedule */}
@@ -1750,7 +1802,7 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 text-foreground">
               <Calendar className="h-5 w-5 text-indigo-500" />
-              Configure Server-Native Backup Schedule
+              {editingScheduleId ? 'Edit Server Backup Schedule' : 'Configure Server-Native Backup Schedule'}
             </DialogTitle>
             <DialogDescription className="text-muted-foreground text-xs">
               Injects a dedicated cron job directly into the server's crontab. The remote server will execute this autonomously according to your interval.
@@ -2442,7 +2494,7 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
               </Button>
               <Button type="submit" disabled={creatingSchedule} className="bg-indigo-600 hover:bg-indigo-500 text-white font-medium">
                 {creatingSchedule ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Calendar className="h-4 w-4 mr-2" />}
-                Install Server Cron Job
+                {editingScheduleId ? 'Save & Update Cron Job' : 'Install Server Cron Job'}
               </Button>
             </DialogFooter>
           </form>

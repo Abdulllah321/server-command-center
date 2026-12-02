@@ -7,20 +7,20 @@ Official release binaries, installation instructions, build hashes, and changelo
 > **Release Tracking & Changelogs**:
 > - **All Releases Index**: [`releases/README.md`](./releases/README.md)
 > - **Consolidated Changelog**: [`releases/CHANGELOG.md`](./releases/CHANGELOG.md)
-> - **Latest Release Notes (`v1.5.2`)**: [`releases/v1.5.2.md`](./releases/v1.5.2.md)
+> - **Latest Release Notes (`v1.5.3`)**: [`releases/v1.5.3.md`](./releases/v1.5.3.md)
 
 ---
 
-## 📦 Version 1.5.2 (Latest Release)
+## 📦 Version 1.5.3 (Latest Release)
 
-*Release Date: December 2, 2026*  
+*Release Date: December 3, 2026*  
 *Target Platforms: Windows 10/11 (x64) • Android 8.0+ (ARM64)*
 
 ### 📥 Release Downloads
 
 | Platform | Format | Filename | Distribution Role |
 | :--- | :--- | :--- | :--- |
-| **Windows x64** | **Setup Installer (.exe)** | `Server.Command.Center_1.5.2_x64-setup.exe` | Recommended for desktop: installs Start Menu shortcuts, desktop icon, and uninstaller. |
+| **Windows x64** | **Setup Installer (.exe)** | `Server.Command.Center_1.5.3_x64-setup.exe` | Recommended for desktop: installs Start Menu shortcuts, desktop icon, and uninstaller. |
 | **Windows x64** | **Portable Binary (.exe)** | `server-command-center.exe` | Standalone single binary: portable, runs directly from USB or local drive without installation. |
 | **Checksums** | **SHA-256 (.txt)** | `checksums-windows-x64.txt` | Cryptographic verification hashes for Windows x64 binaries. |
 

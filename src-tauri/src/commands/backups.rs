@@ -2899,6 +2899,7 @@ async fn install_schedule_on_server(
     app_handle: &tauri::AppHandle,
     target_server_id: &str,
     options: &CreateBackupScheduleOptions,
+    existing_schedule_id: Option<&str>,
 ) -> CommandResult<BackupSchedule> {
     let name = options.name.trim();
     if name.is_empty() {
@@ -2965,7 +2966,23 @@ async fn install_schedule_on_server(
         }
     };
 
-    let schedule_id = Uuid::new_v4().to_string();
+    let is_update = existing_schedule_id.is_some();
+    let schedule_id = existing_schedule_id
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
+    let existing_active: bool = if let Some(eid) = existing_schedule_id {
+        let conn = db.lock().map_err(|e| CommandError::Database(e.to_string()))?;
+        conn.query_row(
+            "SELECT is_active FROM backup_schedules WHERE id = ?1",
+            rusqlite::params![eid],
+            |row| row.get::<_, i64>(0),
+        )
+        .map(|v| v == 1)
+        .unwrap_or(true)
+    } else {
+        true
+    };
+    let keep_active = existing_active;
     let dest_dir = options
         .destination_dir
         .as_deref()
@@ -2987,14 +3004,27 @@ async fn install_schedule_on_server(
     let start_time = Instant::now();
     let server_slug = normalize_server_slug(&server_name);
 
-    // 1. Store secrets securely in OS Keychain before deploying
-    let db_pass_clean = options.db_password.as_deref().map(|s| s.trim()).filter(|s| !is_masked_secret(s));
-    if let Some(pw) = db_pass_clean {
-        let mut pw_buf = pw.to_string();
+    // 1. Store secrets securely in OS Keychain before deploying (or load existing on edit)
+    let db_pass_clean_opt: Option<String> = options
+        .db_password
+        .as_deref()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && !is_masked_secret(s));
+    if let Some(ref pw) = db_pass_clean_opt {
+        let mut pw_buf = pw.clone();
         let store_res = crate::secrets::keychain::store_secret(&schedule_db_keychain_ref(&schedule_id), &pw_buf);
         pw_buf.zeroize();
         store_res?;
     }
+    let mut effective_db_pass: Option<String> = if db_pass_clean_opt.is_some() {
+        db_pass_clean_opt.clone()
+    } else if is_update {
+        crate::secrets::keychain::read_secret(&schedule_db_keychain_ref(&schedule_id))
+            .ok()
+            .filter(|s| !s.is_empty())
+    } else {
+        None
+    };
     if cloud_config_id_clean.is_none() {
         if let Some(ref raw) = hydrated_cloud_cfg {
             let (_, mut secrets_only, mut secret_vals) = split_and_mask_cloud_config(raw, None)?;
@@ -3053,7 +3083,7 @@ fi
         cloud_path_template: &cloud_path_template,
         dump_format: &dump_format,
         db_user: options.db_user.as_deref(),
-        db_password: db_pass_clean,
+        db_password: effective_db_pass.as_deref(),
         db_host: options.db_host.as_deref(),
         db_port: options.db_port,
         custom_command: options.custom_command.as_deref(),
@@ -3064,12 +3094,17 @@ fi
     if let Some(ref mut cfg) = hydrated_cloud_cfg {
         cfg.zeroize();
     }
+    let has_db_password_flag = effective_db_pass.is_some();
+    if let Some(ref mut pw) = effective_db_pass {
+        pw.zeroize();
+    }
 
     let b64_script = b64.encode(script_content.as_bytes());
     script_content.zeroize();
 
-    let mut install_cmd = format!(
-        r#"set -e
+    let mut install_cmd = if keep_active {
+        format!(
+            r#"set -e
 printf '%s' '{b64_script}' | base64 -d > "{script_path}"
 chmod 700 "{script_path}"
 EXISTING=$(crontab -l 2>/dev/null | grep -v "SCC_BACKUP_{id}" || true)
@@ -3077,12 +3112,26 @@ NEW_CRON="{effective_cron} /bin/bash \"{script_path}\" >> \"{log_path}\" 2>&1 # 
 printf "%s\n%s\n" "$EXISTING" "$NEW_CRON" | sed "/^[[:space:]]*$/d" | crontab -
 crontab -l 2>/dev/null | grep "SCC_BACKUP_{id}"
 "#,
-        b64_script = b64_script,
-        id = schedule_id,
-        effective_cron = effective_cron,
-        script_path = script_path,
-        log_path = log_path
-    );
+            b64_script = b64_script,
+            id = schedule_id,
+            effective_cron = effective_cron,
+            script_path = script_path,
+            log_path = log_path
+        )
+    } else {
+        format!(
+            r#"set -e
+printf '%s' '{b64_script}' | base64 -d > "{script_path}"
+chmod 700 "{script_path}"
+EXISTING=$(crontab -l 2>/dev/null | grep -v "SCC_BACKUP_{id}" || true)
+printf "%s\n" "$EXISTING" | sed "/^[[:space:]]*$/d" | crontab - || true
+echo "PAUSED"
+"#,
+            b64_script = b64_script,
+            id = schedule_id,
+            script_path = script_path
+        )
+    };
 
     let cron_res = exec_privileged_bash(&mut session, &sudo, &install_cmd, Duration::from_secs(20)).await;
     install_cmd.zeroize();
@@ -3104,44 +3153,84 @@ crontab -l 2>/dev/null | grep "SCC_BACKUP_{id}"
 
     let now_iso = chrono::Utc::now().to_rfc3339();
 
-    // 5. Store in local SQLite (NEVER store plaintext db_password or cloud secrets in SQLite)
+    // 5. Store or update in local SQLite (NEVER store plaintext db_password or cloud secrets in SQLite)
+    let active_flag = if keep_active { 1_i64 } else { 0_i64 };
     {
         let conn = db.lock().map_err(|e| CommandError::Database(e.to_string()))?;
-        conn.execute(
-            "INSERT INTO backup_schedules (
-                id, server_id, name, target_type, target_name, cron_expression,
-                destination_dir, retention_count, db_user, db_password, db_host,
-                db_port, custom_command, storage_provider, storage_config,
-                is_active, remote_script_path, last_status, created_at, updated_at,
-                delete_local_after_upload, cloud_retention_count, organize_by_server_date,
-                timezone, cloud_config_id, cloud_path_template, dump_format
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, ?10, ?11, ?12, ?13, ?14, 1, ?15, 'active', ?16, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
-            rusqlite::params![
-                schedule_id,
-                target_server_id,
-                name,
-                target_type,
-                effective_target_name,
-                cron_expr,
-                dest_dir,
-                retention,
-                options.db_user,
-                options.db_host,
-                options.db_port,
-                options.custom_command,
-                resolved_provider,
-                masked_cloud_cfg,
-                script_path,
-                now_iso,
-                if delete_local { 1 } else { 0 },
-                cloud_retention,
-                if organize_by_date { 1 } else { 0 },
-                timezone,
-                cloud_config_id_clean,
-                cloud_path_template,
-                dump_format,
-            ],
-        ).map_err(|e| CommandError::Database(e.to_string()))?;
+        if is_update {
+            conn.execute(
+                "UPDATE backup_schedules SET
+                    name = ?2, target_type = ?3, target_name = ?4, cron_expression = ?5,
+                    destination_dir = ?6, retention_count = ?7, db_user = ?8, db_host = ?9,
+                    db_port = ?10, custom_command = ?11, storage_provider = ?12, storage_config = ?13,
+                    is_active = ?14, remote_script_path = ?15, updated_at = ?16,
+                    delete_local_after_upload = ?17, cloud_retention_count = ?18, organize_by_server_date = ?19,
+                    timezone = ?20, cloud_config_id = ?21, cloud_path_template = ?22, dump_format = ?23
+                 WHERE id = ?1",
+                rusqlite::params![
+                    schedule_id,
+                    name,
+                    target_type,
+                    effective_target_name,
+                    cron_expr,
+                    dest_dir,
+                    retention,
+                    options.db_user,
+                    options.db_host,
+                    options.db_port,
+                    options.custom_command,
+                    resolved_provider,
+                    masked_cloud_cfg,
+                    active_flag,
+                    script_path,
+                    now_iso,
+                    if delete_local { 1 } else { 0 },
+                    cloud_retention,
+                    if organize_by_date { 1 } else { 0 },
+                    timezone,
+                    cloud_config_id_clean,
+                    cloud_path_template,
+                    dump_format,
+                ],
+            ).map_err(|e| CommandError::Database(e.to_string()))?;
+        } else {
+            conn.execute(
+                "INSERT INTO backup_schedules (
+                    id, server_id, name, target_type, target_name, cron_expression,
+                    destination_dir, retention_count, db_user, db_password, db_host,
+                    db_port, custom_command, storage_provider, storage_config,
+                    is_active, remote_script_path, last_status, created_at, updated_at,
+                    delete_local_after_upload, cloud_retention_count, organize_by_server_date,
+                    timezone, cloud_config_id, cloud_path_template, dump_format
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, ?10, ?11, ?12, ?13, ?14, ?15, ?16, 'active', ?17, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
+                rusqlite::params![
+                    schedule_id,
+                    target_server_id,
+                    name,
+                    target_type,
+                    effective_target_name,
+                    cron_expr,
+                    dest_dir,
+                    retention,
+                    options.db_user,
+                    options.db_host,
+                    options.db_port,
+                    options.custom_command,
+                    resolved_provider,
+                    masked_cloud_cfg,
+                    active_flag,
+                    script_path,
+                    now_iso,
+                    if delete_local { 1 } else { 0 },
+                    cloud_retention,
+                    if organize_by_date { 1 } else { 0 },
+                    timezone,
+                    cloud_config_id_clean,
+                    cloud_path_template,
+                    dump_format,
+                ],
+            ).map_err(|e| CommandError::Database(e.to_string()))?;
+        }
 
         log_activity(&conn, ActivityEntry {
             server_id: Some(target_server_id.to_string()),
@@ -3149,7 +3238,8 @@ crontab -l 2>/dev/null | grep "SCC_BACKUP_{id}"
             target: Some(name.to_string()),
             status: "success".into(),
             detail: Some(format!(
-                "Created server cron schedule '{}' (cron: '{}', tz: '{}', effective: '{}', provider: {}, del_local: {}, script: '{}')",
+                "{} server cron schedule '{}' (cron: '{}', tz: '{}', effective: '{}', provider: {}, del_local: {}, script: '{}')",
+                if is_update { "Updated" } else { "Created" },
                 name, cron_expr, timezone, effective_cron, resolved_provider, delete_local, script_path
             )),
             duration_ms: Some(start_time.elapsed().as_millis() as i64),
@@ -3167,7 +3257,7 @@ crontab -l 2>/dev/null | grep "SCC_BACKUP_{id}"
         retention_count: retention,
         db_user: options.db_user.clone(),
         db_password: None,
-        has_db_password: db_pass_clean.is_some(),
+        has_db_password: has_db_password_flag,
         db_host: options.db_host.clone(),
         db_port: options.db_port,
         custom_command: options.custom_command.clone(),
@@ -3175,8 +3265,8 @@ crontab -l 2>/dev/null | grep "SCC_BACKUP_{id}"
         storage_provider: resolved_provider,
         storage_config: masked_cloud_cfg.take(),
         cloud_config_id: cloud_config_id_clean,
-        enabled: true,
-        is_active: true,
+        enabled: keep_active,
+        is_active: keep_active,
         remote_script_path: Some(script_path),
         delete_local_after_upload: delete_local,
         cloud_retention_count: cloud_retention,
@@ -3187,7 +3277,7 @@ crontab -l 2>/dev/null | grep "SCC_BACKUP_{id}"
         server_name: Some(server_name),
         server_hostname: Some(server_hostname),
         last_run_at: None,
-        last_status: Some("active".into()),
+        last_status: Some(if keep_active { "active".into() } else { "paused".into() }),
         created_at: now_iso.clone(),
         updated_at: now_iso,
     })
@@ -3211,6 +3301,39 @@ pub async fn create_backup_schedule(
         &app_handle,
         &target_server_id,
         &options,
+        None,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn update_backup_schedule(
+    state: tauri::State<'_, AppState>,
+    app_handle: tauri::AppHandle,
+    server_id: Option<String>,
+    schedule_id: String,
+    options: CreateBackupScheduleOptions,
+) -> CommandResult<BackupSchedule> {
+    let resolved_server_id = {
+        let conn = state.db.lock().map_err(|e| CommandError::Database(e.to_string()))?;
+        let db_sid: String = conn.query_row(
+            "SELECT server_id FROM backup_schedules WHERE id = ?1",
+            rusqlite::params![schedule_id],
+            |row| row.get(0),
+        ).map_err(|_| CommandError::NotFound(format!("Backup schedule {} not found", schedule_id)))?;
+        server_id
+            .or_else(|| options.server_id.clone())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(db_sid)
+    };
+
+    install_schedule_on_server(
+        &state.db,
+        &state.session_manager,
+        &app_handle,
+        &resolved_server_id,
+        &options,
+        Some(&schedule_id),
     )
     .await
 }
@@ -4936,7 +5059,7 @@ pub async fn deploy_backup_schedule_to_servers(
                 }
             }
 
-            match install_schedule_on_server(&db, &sess_mgr, &handle, &sid, &tpl).await {
+            match install_schedule_on_server(&db, &sess_mgr, &handle, &sid, &tpl, None).await {
                 Ok(created) => DeployServerResult {
                     server_id: sid,
                     server_name: srv_name,

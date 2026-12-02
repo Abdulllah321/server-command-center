@@ -4,7 +4,7 @@
  * Powered by Falah Tech (falah-tech.com)
  */
 
-export const APP_VERSION = '1.5.2';
+export const APP_VERSION = '1.5.3';
 export const GITHUB_REPO = 'Abdulllah321/server-command-center';
 
 export interface DocumentedRelease {
@@ -16,6 +16,14 @@ export interface DocumentedRelease {
 }
 
 export const DOCUMENTED_CHANGELOGS: Record<string, DocumentedRelease> = {
+  'v1.5.3': {
+    summary: 'In-Place Editing for Running Backup Cron Schedules: Edit any active or paused server backup cron job directly from Server Backups or Fleet Backup Orchestrator—updating cron timing, timezone, database target, dump format, retention, and cloud sync settings atomically while preserving Keychain DB credentials.',
+    highlights: [
+      'Edit Server Backup Cron Schedules: Click the new Edit button on any schedule card in `Backups -> Server Cron Schedules` to modify its name, cron expression, timezone, target DB/directory, dump format, retention, or cloud sync.',
+      'Edit Fleet Backup Schedules: Click Edit on any row in `System Configuration -> Fleet Backup Schedules` to load it into the policy editor and save updates in place.',
+      'Atomic Remote Script & Crontab Update: Regenerates `/var/scripts/scc_backup_<id>.sh`, updates the remote crontab entry, and preserves existing Keychain DB passwords when left blank.'
+    ]
+  },
   'v1.5.2': {
     summary: 'No-Code VLOOKUP Join Builder & Instant Pivot / KPI Data Analytics: Auto-suggests and builds VLOOKUP / Unique-Key joins without SQL, and adds 1-click Pivot Group-By, Date Bucketing (Day/Month), KPI summary cards, and Excel (.xlsx) export to both FK Report and Query Chart.',
     highlights: [

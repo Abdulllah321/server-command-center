@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Cloud,
   Database,
@@ -43,6 +43,7 @@ import {
   testCloudStorageConnection,
   listAllBackupSchedules,
   deployBackupScheduleToServers,
+  updateBackupSchedule,
   runAllServerBackupsNow,
   runBackupScheduleNow,
   toggleBackupSchedule,
@@ -108,6 +109,8 @@ export const SystemBackupOrchestrator: React.FC = () => {
   const [dbPassword, setDbPassword] = useState('');
   const [dbHost, setDbHost] = useState('');
   const [dbPort, setDbPort] = useState('');
+  const [editingSchedule, setEditingSchedule] = useState<BackupSchedule | null>(null);
+  const policySectionRef = useRef<HTMLDivElement | null>(null);
 
   // Server Matrix Selection & Results
   const [selectedServerIds, setSelectedServerIds] = useState<string[]>([]);
@@ -425,6 +428,39 @@ export const SystemBackupOrchestrator: React.FC = () => {
     setDeployResults(null);
     setRunResults(null);
     try {
+      if (
+        editingSchedule &&
+        selectedServerIds.length === 1 &&
+        selectedServerIds[0] === editingSchedule.server_id
+      ) {
+        const updated = await updateBackupSchedule(editingSchedule.id, {
+          server_id: editingSchedule.server_id,
+          name: policyName.trim(),
+          target_type: targetType,
+          target_name: resolvedTargetName,
+          cron_expression: cronExpression.trim(),
+          destination_dir: destinationDir.trim() || '/var/backups',
+          db_user: dbUser.trim() || undefined,
+          db_password: dbPassword.trim() || undefined,
+          db_host: dbHost.trim() || undefined,
+          db_port: dbPort.trim() ? Number(dbPort.trim()) : undefined,
+          retention_count: Number(localRetentionCount) || 7,
+          cloud_config_id: selectedCloudConfigId || undefined,
+          cloud_provider: selectedCloudConfig?.provider || 'none',
+          delete_local_after_upload: Boolean(selectedCloudConfigId && deleteLocalAfterUpload),
+          cloud_retention_count: Number(cloudRetentionCount) || 7,
+          organize_by_server_date: organizeByServerDate,
+          cloud_path_template: cloudPathTemplate.trim() || '{root}/{server}/{datetime}',
+          dump_format: dumpFormat,
+          timezone,
+        });
+        toast.success(`Updated cron schedule "${updated.name}"`);
+        setEditingSchedule(null);
+        setDbPassword('');
+        await loadAllData();
+        return;
+      }
+
       const results = await deployBackupScheduleToServers({
         server_ids: selectedServerIds,
         name: policyName.trim(),
@@ -534,6 +570,36 @@ export const SystemBackupOrchestrator: React.FC = () => {
     } finally {
       setRunningAllNow(false);
     }
+  };
+
+  const handleEditSingleSchedule = (sched: BackupSchedule) => {
+    setEditingSchedule(sched);
+    setPolicyName(sched.name);
+    const tType = (sched.target_type || 'all_mysql') as typeof targetType;
+    setTargetType(tType);
+    setTargetName(sched.target_name || '');
+    const presetMatch = BACKUP_CRON_PRESETS.find((p) => p.expr === sched.cron_expression);
+    setCronPreset(presetMatch ? presetMatch.id : 'custom');
+    setCronExpression(sched.cron_expression);
+    setTimezone(sched.timezone || 'UTC');
+    setDestinationDir(sched.destination_dir || '/var/backups');
+    setLocalRetentionCount(sched.retention_count || 7);
+    setSelectedCloudConfigId(sched.cloud_config_id || '');
+    setDeleteLocalAfterUpload(Boolean(sched.delete_local_after_upload));
+    setCloudRetentionCount(sched.cloud_retention_count ?? 7);
+    setOrganizeByServerDate(sched.organize_by_server_date !== false);
+    setCloudPathTemplate(sched.cloud_path_template || '{root}/{server}/{datetime}');
+    setDumpFormat(sched.dump_format === 'sql.gz' ? 'sql.gz' : 'sql');
+    setDbUser(sched.db_user || '');
+    setDbPassword('');
+    setDbHost(sched.db_host || '');
+    setDbPort(sched.db_port ? String(sched.db_port) : '');
+    setSelectedServerIds([sched.server_id]);
+    if (sched.db_user || sched.db_host || sched.db_port) {
+      setShowAdvancedDb(true);
+    }
+    policySectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    toast.info(`Loaded "${sched.name}" into policy editor`);
   };
 
   const handleRunSingleSchedule = async (sched: BackupSchedule) => {
@@ -782,10 +848,10 @@ export const SystemBackupOrchestrator: React.FC = () => {
       </div>
 
       {/* Section 2: Multi-Server Policy Orchestrator */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
+      <div ref={policySectionRef} className="grid grid-cols-1 xl:grid-cols-12 gap-5">
         {/* Left: Backup & Retention Policy */}
         <div className="xl:col-span-7 rounded-2xl border border-border bg-card/60 p-4 sm:p-5 space-y-4">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
             <div>
               <h3 className="text-sm font-semibold text-foreground flex items-center gap-2">
                 <Database className="w-4 h-4 text-emerald-400" />
@@ -795,6 +861,19 @@ export const SystemBackupOrchestrator: React.FC = () => {
                 Define database discovery, Dropbox sync layout, retention pruning, and timezone schedule to deploy across servers.
               </p>
             </div>
+            {editingSchedule && (
+              <div className="flex items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-xs text-amber-300">
+                <Edit3 className="w-3.5 h-3.5" />
+                <span>Editing: {editingSchedule.name}</span>
+                <button
+                  type="button"
+                  onClick={() => setEditingSchedule(null)}
+                  className="ml-1 underline hover:text-amber-200"
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1230,10 +1309,18 @@ export const SystemBackupOrchestrator: React.FC = () => {
               >
                 {deploying ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : editingSchedule &&
+                  selectedServerIds.length === 1 &&
+                  selectedServerIds[0] === editingSchedule.server_id ? (
+                  <Edit3 className="w-3.5 h-3.5" />
                 ) : (
                   <Rocket className="w-3.5 h-3.5" />
                 )}
-                Deploy Cron Policy ({selectedServerIds.length})
+                {editingSchedule &&
+                selectedServerIds.length === 1 &&
+                selectedServerIds[0] === editingSchedule.server_id
+                  ? 'Save & Update Cron Job'
+                  : `Deploy Cron Policy (${selectedServerIds.length})`}
               </Button>
               <Button
                 variant="outline"
@@ -1484,6 +1571,16 @@ export const SystemBackupOrchestrator: React.FC = () => {
                       </td>
                       <td className="py-2.5 text-right align-top">
                         <div className="inline-flex items-center gap-1">
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            disabled={busy}
+                            onClick={() => handleEditSingleSchedule(sched)}
+                            className="h-7 w-7"
+                            title="Edit schedule"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </Button>
                           <Button
                             variant="ghost"
                             size="sm"
