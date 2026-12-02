@@ -30,13 +30,20 @@ Write-Host "==================================================" -ForegroundColor
 $repoRoot = Resolve-Path "$PSScriptRoot\.."
 Set-Location $repoRoot
 
-# 2. Run TypeScript checks
+# 2. Run TypeScript checks & Sync Releases Folder
 Write-Host "`n[1/5] Verifying TypeScript types..." -ForegroundColor Yellow
 npm run typecheck
 if ($LASTEXITCODE -ne 0) {
     Write-Error "TypeScript check failed. Aborting release."
 }
 Write-Host "[OK] TypeScript check passed." -ForegroundColor Green
+
+Write-Host "`n[1.5/5] Syncing releases/ folder & changelogs..." -ForegroundColor Yellow
+node scripts/sync-releases.mjs
+if ($LASTEXITCODE -ne 0) {
+    Write-Error "Release notes sync failed. Aborting release."
+}
+Write-Host "[OK] Releases index & changelogs synced." -ForegroundColor Green
 
 # 3. Stage & Commit any pending changes
 Write-Host "`n[2/5] Checking Git working tree..." -ForegroundColor Yellow

@@ -4,20 +4,25 @@
 
 Official release binaries, installation instructions, build hashes, and changelog history for **Server Command Center**, powered by **[Falah Tech](https://falah-tech.com)**.
 
+> **Release Tracking & Changelogs**:
+> - **All Releases Index**: [`releases/README.md`](./releases/README.md)
+> - **Consolidated Changelog**: [`releases/CHANGELOG.md`](./releases/CHANGELOG.md)
+> - **Latest Release Notes (`v1.3.9`)**: [`releases/v1.3.9.md`](./releases/v1.3.9.md)
+
 ---
 
-## 📦 Version 1.0.0 (Latest Release)
+## 📦 Version 1.3.9 (Latest Release)
 
-*Release Date: November 2026*  
-*Target Platforms: Windows 10/11 (x64) • Android 8.0+ (ARM64 / ARMv7 / x86_64)*
+*Release Date: December 2, 2026*  
+*Target Platforms: Windows 10/11 (x64) • Android 8.0+ (ARM64)*
 
 ### 📥 Release Downloads
 
 | Platform | Format | Filename | Distribution Role |
 | :--- | :--- | :--- | :--- |
-| **Windows x64** | **Setup Installer (.exe)** | [`Server Command Center_1.0.0_x64-setup.exe`](file:///d:/projects/Veyra/server-command-center/src-tauri/target/release/bundle/nsis/Server%20Command%20Center_1.0.0_x64-setup.exe) | Recommended for desktop: installs Start Menu shortcuts, desktop icon, and uninstaller. |
-| **Windows x64** | **Portable Binary (.exe)** | [`server-command-center.exe`](file:///d:/projects/Veyra/server-command-center/src-tauri/target/release/server-command-center.exe) | Standalone single binary: portable, runs directly from USB or local drive without installation. |
-| **Android** | **Mobile Package (.apk)** | `server-command-center.apk` | Native Android APK with soft-keyboard terminal support and thumb navigation. |
+| **Windows x64** | **Setup Installer (.exe)** | `Server.Command.Center_1.3.9_x64-setup.exe` | Recommended for desktop: installs Start Menu shortcuts, desktop icon, and uninstaller. |
+| **Windows x64** | **Portable Binary (.exe)** | `server-command-center.exe` | Standalone single binary: portable, runs directly from USB or local drive without installation. |
+| **Checksums** | **SHA-256 (.txt)** | `checksums-windows-x64.txt` | Cryptographic verification hashes for Windows x64 binaries. |
 
 ---
 

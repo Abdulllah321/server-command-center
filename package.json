@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit",
     "preview": "vite preview",
     "tauri": "tauri",
+    "sync-releases": "node scripts/sync-releases.mjs",
     "release": "powershell -ExecutionPolicy Bypass -File scripts/publish-release.ps1"
   },
   "dependencies": {
