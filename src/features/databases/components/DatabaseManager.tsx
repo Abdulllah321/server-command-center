@@ -300,6 +300,19 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
   >({});
   const [selectedSummaryCol, setSelectedSummaryCol] = useState<string | null>(null);
   const [selectedCellRange, setSelectedCellRange] = useState<{ col: string; startRow: number; endRow: number } | null>(null);
+  const [isDraggingCells, setIsDraggingCells] = useState<boolean>(false);
+  const [inlineEditTarget, setInlineEditTarget] = useState<{
+    rowIdx: number;
+    col: string;
+    row: Record<string, any>;
+  } | null>(null);
+  const [inlineEditValue, setInlineEditValue] = useState<string>('');
+  const [fillDragState, setFillDragState] = useState<{
+    col: string;
+    sourceRowIdx: number;
+    targetEndRowIdx: number;
+    sourceVal: any;
+  } | null>(null);
   const [sortRules, setSortRules] = useState<{ col: string; dir: 'asc' | 'desc' }[]>([]);
   const [hiddenCols, setHiddenCols] = useState<string[]>([]);
   const [showColumnPicker, setShowColumnPicker] = useState<boolean>(false);
@@ -429,8 +442,12 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
     }
   };
 
-  const handleUpdateInspectedCell = async (colName: string, newValRaw: string) => {
-    if (!activeTable || !inspectedRow || !queryResult) return;
+  const handleUpdateRowCell = async (
+    targetRow: Record<string, any>,
+    colName: string,
+    newValRaw: string
+  ) => {
+    if (!activeTable || !queryResult) return;
     if (engine !== 'postgres' && engine !== 'mysql' && engine !== 'sqlite') {
       toast.info('Inline SQL cell editing is supported for PostgreSQL, MySQL, and SQLite.');
       return;
@@ -447,7 +464,7 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
         ? tableStructure.columns.find((c) => c.is_primary_key)?.name
         : undefined;
     const keyCol = pkCol || (queryResult.columns.includes('id') ? 'id' : queryResult.columns[0]);
-    const keyVal = inspectedRow[keyCol];
+    const keyVal = targetRow[keyCol];
     if (keyVal === undefined || keyVal === null) {
       toast.error(`Cannot identify row: column "${keyCol}" is NULL.`);
       return;
@@ -464,7 +481,58 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
         : `'${newValRaw.replace(/'/g, "''")}'`;
     const sql = `UPDATE ${tblIdent} SET ${quoteIdent(colName)} = ${setSql} WHERE ${quoteIdent(keyCol)} = ${formatLit(keyVal)};`;
     setEditingCellKey(null);
+    setInlineEditTarget(null);
     await executeMutationAndRefresh(sql);
+  };
+
+  const handleUpdateInspectedCell = async (colName: string, newValRaw: string) => {
+    if (!inspectedRow) return;
+    await handleUpdateRowCell(inspectedRow, colName, newValRaw);
+  };
+
+  const handleFillDownClone = async (
+    colName: string,
+    sourceRowIdx: number,
+    targetEndRowIdx: number,
+    sourceVal: any
+  ) => {
+    if (!activeTable || !queryResult || targetEndRowIdx <= sourceRowIdx) return;
+    if (engine !== 'postgres' && engine !== 'mysql' && engine !== 'sqlite') {
+      toast.info('Fill-down cloning is supported for PostgreSQL, MySQL, and SQLite.');
+      return;
+    }
+    const quoteIdent = (id: string) =>
+      engine === 'mysql' ? `\`${id.replace(/`/g, '``')}\`` : `"${id.replace(/"/g, '""')}"`;
+    const tblIdent =
+      engine === 'postgres' && activeTable.schema && activeTable.schema !== 'public'
+        ? `${quoteIdent(activeTable.schema)}.${quoteIdent(activeTable.name)}`
+        : quoteIdent(activeTable.name);
+    const pkCol =
+      tableStructure?.table_name === activeTable.name
+        ? tableStructure.columns.find((c) => c.is_primary_key)?.name
+        : undefined;
+    const keyCol = pkCol || (queryResult.columns.includes('id') ? 'id' : queryResult.columns[0]);
+
+    const formatLit = (v: any) => {
+      if (v === null || v === undefined) return 'NULL';
+      if (typeof v === 'number' || typeof v === 'boolean') return String(v);
+      return `'${String(v).replace(/'/g, "''")}'`;
+    };
+
+    const targetRows = filteredRows.slice(sourceRowIdx + 1, targetEndRowIdx + 1);
+    const stmts: string[] = [];
+    for (const r of targetRows) {
+      const kVal = r[keyCol];
+      if (kVal === undefined || kVal === null) continue;
+      stmts.push(
+        `UPDATE ${tblIdent} SET ${quoteIdent(colName)} = ${formatLit(sourceVal)} WHERE ${quoteIdent(keyCol)} = ${formatLit(kVal)};`
+      );
+    }
+    if (stmts.length === 0) {
+      toast.error(`Could not identify target rows using key "${keyCol}".`);
+      return;
+    }
+    await executeMutationAndRefresh(stmts.join('\n'));
   };
 
   const handleDeleteInspectedRow = async () => {
@@ -1220,6 +1288,22 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
       max: isNumeric ? String(numMax) : strMax,
     };
   }, [filteredRows, selectedSummaryCol, selectedCellRange]);
+
+  useEffect(() => {
+    const onWinMouseUp = () => {
+      if (isDraggingCells) setIsDraggingCells(false);
+      if (fillDragState) {
+        const { col, sourceRowIdx, targetEndRowIdx, sourceVal } = fillDragState;
+        setFillDragState(null);
+        if (targetEndRowIdx > sourceRowIdx) {
+          handleFillDownClone(col, sourceRowIdx, targetEndRowIdx, sourceVal);
+        }
+      }
+    };
+    window.addEventListener('mouseup', onWinMouseUp);
+    return () => window.removeEventListener('mouseup', onWinMouseUp);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isDraggingCells, fillDragState, filteredRows, activeTable, engine]);
 
   const autocompleteSuggestions = useMemo(() => {
     const q = autocompletePrefix.trim().toLowerCase();
@@ -2376,7 +2460,64 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
 
               {/* Data Table + Optional Row Detail Inspector */}
               <div className="flex-1 flex overflow-hidden min-h-0 bg-background/50">
-              <div className="flex-1 overflow-auto min-h-0">
+              <div
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  const tag = (e.target as HTMLElement)?.tagName;
+                  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+                  if (!queryResult || filteredRows.length === 0) return;
+
+                  const curCol = selectedCellRange?.col || selectedSummaryCol || visibleColumns[0];
+                  const curEnd = selectedCellRange?.endRow ?? 0;
+                  const curStart = selectedCellRange?.startRow ?? 0;
+
+                  if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    const nextEnd = Math.min(filteredRows.length - 1, curEnd + 1);
+                    setSelectedSummaryCol(curCol);
+                    setSelectedCellRange(
+                      e.shiftKey
+                        ? { col: curCol, startRow: curStart, endRow: nextEnd }
+                        : { col: curCol, startRow: nextEnd, endRow: nextEnd }
+                    );
+                    setInspectedRow(filteredRows[nextEnd]);
+                    const targetPage = Math.floor(nextEnd / pageSize) + 1;
+                    if (targetPage !== currentPage) setCurrentPage(targetPage);
+                  } else if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    const nextEnd = Math.max(0, curEnd - 1);
+                    setSelectedSummaryCol(curCol);
+                    setSelectedCellRange(
+                      e.shiftKey
+                        ? { col: curCol, startRow: curStart, endRow: nextEnd }
+                        : { col: curCol, startRow: nextEnd, endRow: nextEnd }
+                    );
+                    setInspectedRow(filteredRows[nextEnd]);
+                    const targetPage = Math.floor(nextEnd / pageSize) + 1;
+                    if (targetPage !== currentPage) setCurrentPage(targetPage);
+                  } else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+                    e.preventDefault();
+                    const idx = visibleColumns.indexOf(curCol);
+                    if (idx < 0) return;
+                    const nextIdx =
+                      e.key === 'ArrowRight'
+                        ? Math.min(visibleColumns.length - 1, idx + 1)
+                        : Math.max(0, idx - 1);
+                    const nextCol = visibleColumns[nextIdx];
+                    setSelectedSummaryCol(nextCol);
+                    setSelectedCellRange({ col: nextCol, startRow: curEnd, endRow: curEnd });
+                  } else if (e.key === 'F2' && activeTable && (engine === 'postgres' || engine === 'mysql' || engine === 'sqlite')) {
+                    e.preventDefault();
+                    const rowObj = filteredRows[curEnd];
+                    if (rowObj) {
+                      const raw = rowObj[curCol];
+                      setInlineEditTarget({ rowIdx: curEnd, col: curCol, row: rowObj });
+                      setInlineEditValue(raw === null || raw === undefined ? 'NULL' : String(raw));
+                    }
+                  }
+                }}
+                className="flex-1 overflow-auto min-h-0 focus:outline-none"
+              >
                 {!queryResult && !isExecutingQuery && (
                   <div className="h-full flex flex-col items-center justify-center text-muted-foreground p-6 text-center">
                     <Database className="w-10 h-10 mb-2 opacity-30 text-primary" />
@@ -2565,10 +2706,24 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
                                 (selectedCellRange?.col === col &&
                                   globalRowIdx >= Math.min(selectedCellRange.startRow, selectedCellRange.endRow) &&
                                   globalRowIdx <= Math.max(selectedCellRange.startRow, selectedCellRange.endRow));
+                              const isActiveAnchorCell =
+                                selectedCellRange?.col === col && selectedCellRange?.endRow === globalRowIdx;
+                              const isFillTarget =
+                                fillDragState?.col === col &&
+                                globalRowIdx > fillDragState.sourceRowIdx &&
+                                globalRowIdx <= fillDragState.targetEndRowIdx;
+                              const isEditingThis =
+                                inlineEditTarget?.rowIdx === globalRowIdx && inlineEditTarget?.col === col;
+                              const canInlineEdit =
+                                Boolean(activeTable) &&
+                                (engine === 'postgres' || engine === 'mysql' || engine === 'sqlite');
+
                               return (
                                 <td
                                   key={col}
-                                  onClick={(e) => {
+                                  onMouseDown={(e) => {
+                                    if (isEditingThis) return;
+                                    setIsDraggingCells(true);
                                     if (e.shiftKey && selectedSummaryCol === col) {
                                       const anchor = selectedCellRange?.startRow ?? globalRowIdx;
                                       setSelectedCellRange({ col, startRow: anchor, endRow: globalRowIdx });
@@ -2577,11 +2732,50 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
                                       setSelectedCellRange({ col, startRow: globalRowIdx, endRow: globalRowIdx });
                                     }
                                   }}
-                                  className={`py-1.5 px-3 border-r border-border/40 max-w-xs truncate whitespace-nowrap ${
-                                    isCellSelected ? 'bg-emerald-500/10' : ''
-                                  }`}
+                                  onMouseEnter={() => {
+                                    if (fillDragState && fillDragState.col === col && globalRowIdx >= fillDragState.sourceRowIdx) {
+                                      setFillDragState((prev) =>
+                                        prev ? { ...prev, targetEndRowIdx: globalRowIdx } : null
+                                      );
+                                      return;
+                                    }
+                                    if (isDraggingCells && selectedCellRange?.col === col) {
+                                      setSelectedCellRange((prev) =>
+                                        prev ? { ...prev, endRow: globalRowIdx } : null
+                                      );
+                                    }
+                                  }}
+                                  onDoubleClick={(e) => {
+                                    e.stopPropagation();
+                                    if (!canInlineEdit) return;
+                                    setInlineEditTarget({ rowIdx: globalRowIdx, col, row });
+                                    setInlineEditValue(isNull ? 'NULL' : String(cellVal));
+                                  }}
+                                  className={`relative py-1.5 px-3 border-r border-border/40 max-w-xs truncate whitespace-nowrap select-none ${
+                                    isActiveAnchorCell
+                                      ? 'bg-emerald-500/20 ring-1 ring-inset ring-emerald-400'
+                                      : isCellSelected
+                                        ? 'bg-emerald-500/10'
+                                        : ''
+                                  } ${isFillTarget ? 'ring-1 ring-dashed ring-emerald-400 bg-emerald-500/15' : ''}`}
                                 >
-                                  {isNull ? (
+                                  {isEditingThis ? (
+                                    <input
+                                      autoFocus
+                                      value={inlineEditValue}
+                                      onChange={(e) => setInlineEditValue(e.target.value)}
+                                      onKeyDown={(e) => {
+                                        e.stopPropagation();
+                                        if (e.key === 'Enter') {
+                                          handleUpdateRowCell(row, col, inlineEditValue);
+                                        } else if (e.key === 'Escape') {
+                                          setInlineEditTarget(null);
+                                        }
+                                      }}
+                                      onBlur={() => setInlineEditTarget(null)}
+                                      className="w-full h-6 px-1.5 -my-1 rounded border border-emerald-400 bg-background text-foreground font-mono text-[11px] focus:outline-none"
+                                    />
+                                  ) : isNull ? (
                                     <span className="text-muted-foreground/40 italic">NULL</span>
                                   ) : typeof cellVal === 'boolean' ? (
                                     <span className={cellVal ? 'text-emerald-400' : 'text-rose-400'}>
@@ -2589,6 +2783,24 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
                                     </span>
                                   ) : (
                                     <span>{String(cellVal)}</span>
+                                  )}
+
+                                  {/* Excel-style Bottom-Right Fill Handle to clone value down */}
+                                  {isActiveAnchorCell && canInlineEdit && !isEditingThis && (
+                                    <div
+                                      onMouseDown={(e) => {
+                                        e.stopPropagation();
+                                        e.preventDefault();
+                                        setFillDragState({
+                                          col,
+                                          sourceRowIdx: globalRowIdx,
+                                          targetEndRowIdx: globalRowIdx,
+                                          sourceVal: cellVal,
+                                        });
+                                      }}
+                                      title="Drag down to clone this cell value to rows below"
+                                      className="absolute bottom-0 right-0 w-2 h-2 bg-emerald-400 border border-background cursor-crosshair z-10 hover:scale-125 transition-transform"
+                                    />
                                   )}
                                 </td>
                               );

@@ -3,14 +3,15 @@
 All versioned releases, release notes, and changelogs for **Server Command Center** (Powered by [Falah Tech](https://falah-tech.com)).
 
 - **Full Consolidated Changelog**: [CHANGELOG.md](./CHANGELOG.md)
-- **Latest Release**: [v1.5.0](./v1.5.0.md) (2026-12-02)
+- **Latest Release**: [v1.5.1](./v1.5.1.md) (2026-12-02)
 - **GitHub Releases**: https://github.com/Abdulllah321/server-command-center/releases
 
 ## All Releases
 
 | Version | Date | Summary | Notes | GitHub |
 | :--- | :--- | :--- | :--- | :--- |
-| `v1.5.0` **(Latest)** | 2026-12-02 | Relational Constraint Report Builder, Schema Diff & Migration Generator, Excel (.xlsx) Export & DB Users/Roles Manager: Auto-discover parent... | [v1.5.0.md](./v1.5.0.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.5.0) |
+| `v1.5.1` **(Latest)** | 2026-12-02 | Excel-Grade Grid Navigation, Double-Click Inline Cell Edit & Bottom-Right Fill Handle: Navigate cells with Arrow keys, extend selection with... | [v1.5.1.md](./v1.5.1.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.5.1) |
+| `v1.5.0` | 2026-12-02 | Relational Constraint Report Builder, Schema Diff & Migration Generator, Excel (.xlsx) Export & DB Users/Roles Manager: Auto-discover parent... | [v1.5.0.md](./v1.5.0.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.5.0) |
 | `v1.4.1` | 2026-12-02 | Full-Window Database Studio, Multi-Table Tabs, Inline Editing, Import, Charts & Excel-Style Auto-Summary: Expands Database Explorer into a f... | [v1.4.1.md](./v1.4.1.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.4.1) |
 | `v1.4.0` | 2026-12-02 | DbGate-Grade Multi-Engine Database Workbench & 1-Click SSH Tunnel Launcher: Expanded Database Explorer to 6 engines (PostgreSQL, MySQL/Maria... | [v1.4.0.md](./v1.4.0.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.4.0) |
 | `v1.3.9` | 2026-12-02 | Custom Cloud Backup Path Formatter, Popular Presets & Multi-Tenant DB Selection: Customize exact Dropbox/S3 folder hierarchies using tokens ... | [v1.3.9.md](./v1.3.9.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.3.9) |

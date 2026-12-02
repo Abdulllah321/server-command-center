@@ -1,9 +1,10 @@
+
 /**
  * Software Update Checker for Server Command Center
  * Powered by Falah Tech (falah-tech.com)
  */
 
-export const APP_VERSION = '1.5.0';
+export const APP_VERSION = '1.5.1';
 export const GITHUB_REPO = 'Abdulllah321/server-command-center';
 
 export interface DocumentedRelease {
@@ -15,6 +16,14 @@ export interface DocumentedRelease {
 }
 
 export const DOCUMENTED_CHANGELOGS: Record<string, DocumentedRelease> = {
+  'v1.5.1': {
+    summary: 'Excel-Grade Grid Navigation, Double-Click Inline Cell Edit & Bottom-Right Fill Handle: Navigate cells with Arrow keys, extend selection with Shift+ArrowDown/Up or mouse drag, double-click any cell (or press F2) to edit inline directly in the table, and drag the bottom-right Fill Handle square down to clone values across rows.',
+    highlights: [
+      'Keyboard & Drag Cell Selection: Use `ArrowUp`/`ArrowDown`/`ArrowLeft`/`ArrowRight` to move across cells, `Shift+ArrowDown`/`Shift+ArrowUp` or mouse drag to extend selection and update live `Sum`/`Avg`/`Min`/`Max`/`Count` in the status bar.',
+      'Direct Double-Click Inline Cell Editing: Double-click any cell in the grid (or press `F2`) to edit its value inline (`Enter` to save via `UPDATE`, `Escape` to cancel).',
+      'Excel-Style Bottom-Right Fill Handle: Drag the green square handle at the bottom-right corner of the active cell downward to clone its value into all target rows below (Safe-Mode protected batch `UPDATE`).'
+    ]
+  },
   'v1.5.0': {
     summary: 'Relational Constraint Report Builder, Schema Diff & Migration Generator, Excel (.xlsx) Export & DB Users/Roles Manager: Auto-discover parent/child foreign-key tables (e.g. sales + sales_items) to generate flat, master-detail, or aggregated rollup reports, compare schemas across databases, export genuine .xlsx spreadsheets, and manage DB roles/users.',
     highlights: [
