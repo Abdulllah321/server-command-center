@@ -4,6 +4,19 @@ All notable changes to **Server Command Center** are documented here. Individual
 
 ---
 
+## [v1.5.0](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.5.0) — 2026-12-02
+*Full notes: [v1.5.0.md](./v1.5.0.md)*
+
+Relational Constraint Report Builder, Schema Diff & Migration Generator, Excel (.xlsx) Export & DB Users/Roles Manager: Auto-discover parent/child foreign-key tables (e.g. sales + sales_items) to generate flat, master-detail, or aggregated rollup reports, compare schemas across databases, export genuine .xlsx spreadsheets, and manage DB roles/users.
+
+### Highlights
+- Relational Constraint Report Builder (`FK Report`): Pick any parent table (e.g., `sales`), automatically discover all child line-item tables (`sales_items`) and lookup tables via Foreign Key constraints, filter by date range, and run Flat Join, Master/Detail expandable tree, or Rollup Summary (`COUNT` + `SUM`) reports.
+- Genuine Excel (`.xlsx`) Export: Export query results and FK reports directly as `.xlsx` workbooks alongside CSV, JSON, and SQL `INSERT`s.
+- Schema Diff & Migration Generator (`Schema Diff`): Compare Source vs Target databases (e.g., Staging vs Production) to detect missing tables, missing columns, and type differences with ready-to-run `CREATE TABLE` / `ALTER TABLE` SQL.
+- Database Users & Roles Manager (`Users & Roles`): Inspect `pg_roles`, `mysql.user`, or ClickHouse `system.users` and create/grant database users safely.
+
+---
+
 ## [v1.4.1](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.4.1) — 2026-12-02
 *Full notes: [v1.4.1.md](./v1.4.1.md)*
 

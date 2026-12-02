@@ -3,7 +3,7 @@
  * Powered by Falah Tech (falah-tech.com)
  */
 
-export const APP_VERSION = '1.4.1';
+export const APP_VERSION = '1.5.0';
 export const GITHUB_REPO = 'Abdulllah321/server-command-center';
 
 export interface DocumentedRelease {
@@ -15,6 +15,15 @@ export interface DocumentedRelease {
 }
 
 export const DOCUMENTED_CHANGELOGS: Record<string, DocumentedRelease> = {
+  'v1.5.0': {
+    summary: 'Relational Constraint Report Builder, Schema Diff & Migration Generator, Excel (.xlsx) Export & DB Users/Roles Manager: Auto-discover parent/child foreign-key tables (e.g. sales + sales_items) to generate flat, master-detail, or aggregated rollup reports, compare schemas across databases, export genuine .xlsx spreadsheets, and manage DB roles/users.',
+    highlights: [
+      'Relational Constraint Report Builder (`FK Report`): Pick any parent table (e.g., `sales`), automatically discover all child line-item tables (`sales_items`) and lookup tables via Foreign Key constraints, filter by date range, and run Flat Join, Master/Detail expandable tree, or Rollup Summary (`COUNT` + `SUM`) reports.',
+      'Genuine Excel (`.xlsx`) Export: Export query results and FK reports directly as `.xlsx` workbooks alongside CSV, JSON, and SQL `INSERT`s.',
+      'Schema Diff & Migration Generator (`Schema Diff`): Compare Source vs Target databases (e.g., Staging vs Production) to detect missing tables, missing columns, and type differences with ready-to-run `CREATE TABLE` / `ALTER TABLE` SQL.',
+      'Database Users & Roles Manager (`Users & Roles`): Inspect `pg_roles`, `mysql.user`, or ClickHouse `system.users` and create/grant database users safely.'
+    ]
+  },
   'v1.4.1': {
     summary: 'Full-Window Database Studio, Multi-Table Tabs, Inline Editing, Import, Charts & Excel-Style Auto-Summary: Expands Database Explorer into a full-screen multi-table studio with inline CRUD, CSV/JSON/SQL import, quick charts, EXPLAIN profiler, cross-server saved queries, Excel-style Sum/Avg/Min/Max/Count status bar, and Date/Numeric Range column filters.',
     highlights: [

@@ -41,7 +41,11 @@ import {
   BarChart3,
   Bookmark,
   BookmarkPlus,
-  Gauge
+  Gauge,
+  GitMerge,
+  Diff,
+  Users,
+  FileSpreadsheet
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -71,6 +75,10 @@ import { DatabaseErdView } from './DatabaseErdView';
 import { RedisKeyBrowser } from './RedisKeyBrowser';
 import { DbGateLauncherModal } from './DbGateLauncherModal';
 import { InsertRowModal, ImportDataModal, QuickResultChart } from './DatabaseImportChartModals';
+import { RelationalReportBuilder } from './RelationalReportBuilder';
+import { SchemaDiffView } from './SchemaDiffView';
+import { DbUsersRolesView } from './DbUsersRolesView';
+import { exportRowsToXlsx } from '../utils/excelExport';
 import { toast } from 'sonner';
 
 interface DatabaseManagerProps {
@@ -241,7 +249,7 @@ interface QueryTabItem {
 }
 
 export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOnline }) => {
-  const [activeTab, setActiveTab] = useState<'query' | 'structure' | 'erd' | 'redis_keys' | 'connections' | 'schema'>('query');
+  const [activeTab, setActiveTab] = useState<'query' | 'structure' | 'erd' | 'report' | 'diff' | 'users' | 'redis_keys' | 'connections' | 'schema'>('query');
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [showSidebar, setShowSidebar] = useState<boolean>(true);
   const [engine, setEngine] = useState<DatabaseEngine>('postgres');
@@ -1612,17 +1620,52 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
             )}
 
             {(engine === 'postgres' || engine === 'mysql' || engine === 'sqlite') && (
+              <>
+                <Button
+                  variant={activeTab === 'erd' ? 'default' : 'ghost'}
+                  size="sm"
+                  onClick={() => {
+                    setActiveTab('erd');
+                    if (!erdGraph) fetchErdGraph();
+                  }}
+                  className="text-xs h-7 gap-1.5"
+                >
+                  <GitFork className="w-3.5 h-3.5" />
+                  <span>ER Diagram</span>
+                </Button>
+                <Button
+                  variant={activeTab === 'report' ? 'default' : 'ghost'}
+                  size="sm"
+                  onClick={() => {
+                    setActiveTab('report');
+                    if (!erdGraph) fetchErdGraph();
+                  }}
+                  className="text-xs h-7 gap-1.5"
+                >
+                  <GitMerge className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>FK Report</span>
+                </Button>
+                <Button
+                  variant={activeTab === 'diff' ? 'default' : 'ghost'}
+                  size="sm"
+                  onClick={() => setActiveTab('diff')}
+                  className="text-xs h-7 gap-1.5"
+                >
+                  <Diff className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Schema Diff</span>
+                </Button>
+              </>
+            )}
+
+            {(engine === 'postgres' || engine === 'mysql' || engine === 'clickhouse') && (
               <Button
-                variant={activeTab === 'erd' ? 'default' : 'ghost'}
+                variant={activeTab === 'users' ? 'default' : 'ghost'}
                 size="sm"
-                onClick={() => {
-                  setActiveTab('erd');
-                  if (!erdGraph) fetchErdGraph();
-                }}
+                onClick={() => setActiveTab('users')}
                 className="text-xs h-7 gap-1.5"
               >
-                <GitFork className="w-3.5 h-3.5" />
-                <span>ER Diagram</span>
+                <Users className="w-3.5 h-3.5 text-sky-400" />
+                <span>Users &amp; Roles</span>
               </Button>
             )}
 
@@ -2304,6 +2347,24 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
                     <Button variant="outline" size="sm" onClick={exportJson} className="h-7 text-xs gap-1 px-2.5">
                       <Download className="w-3 h-3" />
                       <span>JSON</span>
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        if (!queryResult || queryResult.rows.length === 0) return;
+                        exportRowsToXlsx(
+                          `${selectedDb}_${activeTable?.name || 'query'}_${Date.now()}.xlsx`,
+                          visibleColumns,
+                          filteredRows,
+                          activeTable?.name || 'Results'
+                        );
+                        toast.success('Exported Excel (.xlsx)');
+                      }}
+                      className="h-7 text-xs gap-1 px-2.5 border-emerald-500/40 text-emerald-300"
+                    >
+                      <FileSpreadsheet className="w-3 h-3" />
+                      <span>Excel</span>
                     </Button>
                     <Button variant="outline" size="sm" onClick={exportSqlInserts} className="h-7 text-xs gap-1 px-2.5">
                       <Download className="w-3 h-3" />
@@ -3097,6 +3158,62 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
               serverId={serverId}
               database={selectedDb}
               credentials={buildCurrentCreds()}
+            />
+          </div>
+        )}
+
+        {/* ======================================================== */}
+        {/* TAB 7: RELATIONAL CONSTRAINT REPORT BUILDER               */}
+        {/* ======================================================== */}
+        {activeTab === 'report' && (
+          <div className="flex-1 overflow-auto min-h-0">
+            <RelationalReportBuilder
+              serverId={serverId}
+              engine={engine}
+              database={selectedDb}
+              credentials={buildCurrentCreds()}
+              erd={erdGraph}
+              loadingErd={loadingErd}
+              onLoadErd={fetchErdGraph}
+              onOpenSqlInTab={(title, sql) => {
+                const id = addQueryTab(title, sql, 'query', null);
+                setActiveTab('query');
+                handleRunQuery(sql, id);
+              }}
+            />
+          </div>
+        )}
+
+        {/* ======================================================== */}
+        {/* TAB 8: SCHEMA DIFF & MIGRATION GENERATOR                  */}
+        {/* ======================================================== */}
+        {activeTab === 'diff' && (
+          <div className="flex-1 overflow-auto min-h-0">
+            <SchemaDiffView
+              serverId={serverId}
+              engine={engine}
+              currentDb={selectedDb}
+              availableDbs={availableDbs}
+              credentials={buildCurrentCreds()}
+              onOpenSqlInTab={(title, sql) => {
+                addQueryTab(title, sql, 'query', null);
+                setActiveTab('query');
+              }}
+            />
+          </div>
+        )}
+
+        {/* ======================================================== */}
+        {/* TAB 9: DATABASE USERS & ROLES                             */}
+        {/* ======================================================== */}
+        {activeTab === 'users' && (
+          <div className="flex-1 overflow-auto min-h-0">
+            <DbUsersRolesView
+              serverId={serverId}
+              engine={engine}
+              database={selectedDb}
+              credentials={buildCurrentCreds()}
+              onRunMutation={executeMutationAndRefresh}
             />
           </div>
         )}
