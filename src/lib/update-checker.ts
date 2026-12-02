@@ -3,7 +3,7 @@
  * Powered by Falah Tech (falah-tech.com)
  */
 
-export const APP_VERSION = '1.3.9';
+export const APP_VERSION = '1.4.0';
 export const GITHUB_REPO = 'Abdulllah321/server-command-center';
 
 export interface DocumentedRelease {
@@ -15,6 +15,16 @@ export interface DocumentedRelease {
 }
 
 export const DOCUMENTED_CHANGELOGS: Record<string, DocumentedRelease> = {
+  'v1.4.0': {
+    summary: 'DbGate-Grade Multi-Engine Database Workbench & 1-Click SSH Tunnel Launcher: Expanded Database Explorer to 6 engines (PostgreSQL, MySQL/MariaDB, SQLite, MongoDB, ClickHouse, Redis) with DbGate-style per-column filters, multi-column sorting, server-side WHERE/ORDER BY pushdown, schema-aware SQL autocomplete, Structure/DDL & ER Diagrams, Redis Key Browser, and 1-Click SSH Tunneling for DbGate Desktop/Web.',
+    highlights: [
+      '6 Database Engines: Added SQLite (auto-discovery + sqlite3/python3 fallback), MongoDB (mongosh/mongo/Docker), and ClickHouse (clickhouse-client/Docker) alongside PostgreSQL, MySQL/MariaDB, and Redis.',
+      'DbGate-Style Data Grid & Editor: Collapsible Schema Explorer sidebar, Multi-Tab Query Workspace, SQL Formatter, Schema-Aware Autocomplete (Ctrl+Space), Per-Column Filter Operators (=, !=, ~, ^, >, <, IS NULL, IS NOT NULL), Multi-Column Sorting (Shift+Click), Server-Side WHERE/ORDER BY Pushdown, Column Visibility Picker, Row/JSON Inspector Drawer, and SQL INSERT Export.',
+      'Structure, DDL, ER Diagram & Redis Key Browser: Inspect Columns/Indexes/Foreign Keys/DDL, view interactive ER relationship diagrams, and browse Redis keys with type/TTL badges and JSON formatting.',
+      '1-Click Auto SSH Tunnel + Open in DbGate: Automatically forwards local ports over SSH to remote DBs and provides 1-click DbGate Desktop URI launch and DbGate Web (Docker) setup.',
+      'Organized Releases & Changelogs: Consolidated all versioned release notes and changelogs into `releases/` with automatic `sync-releases` generation.'
+    ]
+  },
   'v1.3.9': {
     summary: 'Custom Cloud Backup Path Formatter, Popular Presets & Multi-Tenant DB Selection: Customize exact Dropbox/S3 folder hierarchies using tokens (`{root}`, `{server}`, `{datetime}`, `{date}`, `{time}`, `{env}`, `{policy}`) or 1-click popular presets, toggle Plain `.sql` vs Gzip `.sql.gz` dumps, and schedule selected multi-tenant/master databases.',
     highlights: [

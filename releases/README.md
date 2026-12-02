@@ -3,14 +3,15 @@
 All versioned releases, release notes, and changelogs for **Server Command Center** (Powered by [Falah Tech](https://falah-tech.com)).
 
 - **Full Consolidated Changelog**: [CHANGELOG.md](./CHANGELOG.md)
-- **Latest Release**: [v1.3.9](./v1.3.9.md) (2026-12-02)
+- **Latest Release**: [v1.4.0](./v1.4.0.md) (2026-12-02)
 - **GitHub Releases**: https://github.com/Abdulllah321/server-command-center/releases
 
 ## All Releases
 
 | Version | Date | Summary | Notes | GitHub |
 | :--- | :--- | :--- | :--- | :--- |
-| `v1.3.9` **(Latest)** | 2026-12-02 | Custom Cloud Backup Path Formatter, Popular Presets & Multi-Tenant DB Selection: Customize exact Dropbox/S3 folder hierarchies using tokens ... | [v1.3.9.md](./v1.3.9.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.3.9) |
+| `v1.4.0` **(Latest)** | 2026-12-02 | DbGate-Grade Multi-Engine Database Workbench & 1-Click SSH Tunnel Launcher: Expanded Database Explorer to 6 engines (PostgreSQL, MySQL/Maria... | [v1.4.0.md](./v1.4.0.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.4.0) |
+| `v1.3.9` | 2026-12-02 | Custom Cloud Backup Path Formatter, Popular Presets & Multi-Tenant DB Selection: Customize exact Dropbox/S3 folder hierarchies using tokens ... | [v1.3.9.md](./v1.3.9.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.3.9) |
 | `v1.3.8` | 2026-12-01 | Dropbox Connection Probe & Error Redaction Fix: Fixed Dropbox `users/get_current_account` probe failures caused by empty-body `Content-Type:... | [v1.3.8.md](./v1.3.8.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.3.8) |
 | `v1.3.7` | 2026-12-01 | Fleet Cloud Backups & Dropbox OAuth2 Orchestration: Manage multi-server all-database backups directly from System Configuration, replicating... | [v1.3.7.md](./v1.3.7.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.3.7) |
 | `v1.3.6` | 2026-12-01 | Non-Root SSH Privilege Escalation (Sudo) & /root Feasibility Upgrade: Enabled full Database Explorer, Backups, Schedules, File Browser (/roo... | [v1.3.6.md](./v1.3.6.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.3.6) |
