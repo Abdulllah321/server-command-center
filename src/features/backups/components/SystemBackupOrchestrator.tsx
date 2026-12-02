@@ -47,6 +47,7 @@ import {
   runBackupScheduleNow,
   toggleBackupSchedule,
   deleteBackupSchedule,
+  listServerDatabases,
   type Server,
   type CloudStorageConfig,
   type BackupSchedule,
@@ -59,6 +60,7 @@ import {
   formatBackupTargetBadge,
   summarizeCloudConfig,
 } from '../constants';
+import { CloudPathFormatter } from './CloudPathFormatter';
 import {
   CloudConfigFields,
   DEFAULT_CLOUD_CONFIG_FORM,
@@ -85,8 +87,12 @@ export const SystemBackupOrchestrator: React.FC = () => {
 
   // Multi-Server Policy Orchestrator State (back-up-cron workflow)
   const [policyName, setPolicyName] = useState('All Databases -> Dropbox');
-  const [targetType, setTargetType] = useState<'all_mysql' | 'all_postgres' | 'mysql' | 'postgres' | 'directory' | 'custom'>('all_mysql');
+  const [targetType, setTargetType] = useState<'all_mysql' | 'all_postgres' | 'selected_mysql' | 'selected_postgres' | 'mysql' | 'postgres' | 'directory' | 'custom'>('all_mysql');
   const [targetName, setTargetName] = useState('All MySQL Databases');
+  const [cloudPathTemplate, setCloudPathTemplate] = useState('{root}/{server}/{datetime}');
+  const [dumpFormat, setDumpFormat] = useState<'sql' | 'sql.gz'>('sql');
+  const [discoveredDbs, setDiscoveredDbs] = useState<string[]>([]);
+  const [discoveringDbs, setDiscoveringDbs] = useState(false);
   const [cronPreset, setCronPreset] = useState('twice_daily_3_15');
   const [cronExpression, setCronExpression] = useState('0 3,15 * * *');
   const [timezone, setTimezone] = useState('Asia/Karachi');
@@ -186,8 +192,82 @@ export const SystemBackupOrchestrator: React.FC = () => {
     [cloudConfigs, selectedCloudConfigId]
   );
 
+  const cloudRootPrefix = useMemo(() => {
+    if (!selectedCloudConfig) return 'backups';
+    try {
+      const parsed = JSON.parse(selectedCloudConfig.config_json || '{}');
+      return (parsed.root_folder || parsed.prefix || 'backups').replace(/^\/+|\/+$/g, '') || 'backups';
+    } catch {
+      return 'backups';
+    }
+  }, [selectedCloudConfig]);
+
+  const sampleServer = useMemo(
+    () => servers.find((s) => selectedServerIds.includes(s.id)) || servers[0] || null,
+    [servers, selectedServerIds]
+  );
+
+  const sampleDbList = useMemo(() => {
+    if (
+      targetType === 'selected_mysql' ||
+      targetType === 'selected_postgres' ||
+      targetType === 'mysql' ||
+      targetType === 'postgres'
+    ) {
+      const parsed = targetName
+        .split(/[\n,;]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (parsed.length > 0) return parsed;
+    }
+    return ['master_db', 'tenant_1', 'tenant_2'];
+  }, [targetType, targetName]);
+
+  const handleScanServerDbs = async () => {
+    const serverId = selectedServerIds[0];
+    if (!serverId) {
+      toast.error('Select at least one server first to scan its databases');
+      return;
+    }
+    setDiscoveringDbs(true);
+    try {
+      const engine =
+        targetType === 'selected_postgres' || targetType === 'postgres' || targetType === 'all_postgres'
+          ? 'postgres'
+          : 'mysql';
+      const dbs = await listServerDatabases(serverId, {
+        target_type: engine,
+        db_user: dbUser.trim() || undefined,
+        db_password: dbPassword.trim() || undefined,
+        db_host: dbHost.trim() || undefined,
+        db_port: dbPort.trim() ? Number(dbPort.trim()) : undefined,
+      });
+      setDiscoveredDbs(dbs);
+      if (dbs.length === 0) {
+        toast.info('No user databases found on the selected server');
+      } else {
+        toast.success(`Found ${dbs.length} database(s)`);
+      }
+    } catch (err: any) {
+      toast.error('Failed to scan databases', { description: err?.message || String(err) });
+    } finally {
+      setDiscoveringDbs(false);
+    }
+  };
+
+  const toggleSelectedDbName = (db: string) => {
+    const current = targetName
+      .split(/[\n,;]+/)
+      .map((s) => s.trim())
+      .filter((s) => s && s !== 'All MySQL Databases' && s !== 'All PostgreSQL Databases');
+    const exists = current.includes(db);
+    const next = exists ? current.filter((d) => d !== db) : [...current, db];
+    setTargetName(next.join(', '));
+  };
+
   const handleTargetTypeChange = (next: typeof targetType) => {
     setTargetType(next);
+    setDiscoveredDbs([]);
     if (next === 'all_mysql') {
       setTargetName('All MySQL Databases');
     } else if (next === 'all_postgres') {
@@ -362,6 +442,8 @@ export const SystemBackupOrchestrator: React.FC = () => {
         delete_local_after_upload: Boolean(selectedCloudConfigId && deleteLocalAfterUpload),
         cloud_retention_count: Number(cloudRetentionCount) || 7,
         organize_by_server_date: organizeByServerDate,
+        cloud_path_template: cloudPathTemplate.trim() || '{root}/{server}/{datetime}',
+        dump_format: dumpFormat,
         timezone,
         replace_existing_by_name: replaceExistingByName,
       });
@@ -414,6 +496,8 @@ export const SystemBackupOrchestrator: React.FC = () => {
         delete_local_after_upload: Boolean(selectedCloudConfigId && deleteLocalAfterUpload),
         cloud_retention_count: Number(cloudRetentionCount) || 7,
         organize_by_server_date: organizeByServerDate,
+        cloud_path_template: cloudPathTemplate.trim() || '{root}/{server}/{datetime}',
+        dump_format: dumpFormat,
         timezone,
       });
       setRunResults(results);
@@ -733,6 +817,8 @@ export const SystemBackupOrchestrator: React.FC = () => {
               >
                 <option value="all_mysql">All MySQL / MariaDB Databases (Auto-Discover)</option>
                 <option value="all_postgres">All PostgreSQL Databases (Auto-Discover)</option>
+                <option value="selected_mysql">Selected MySQL / MariaDB Databases (Multi-Tenant)</option>
+                <option value="selected_postgres">Selected PostgreSQL Databases (Multi-Tenant)</option>
                 <option value="mysql">Single MySQL Database</option>
                 <option value="postgres">Single PostgreSQL Database</option>
                 <option value="directory">Filesystem Directory</option>
@@ -742,16 +828,80 @@ export const SystemBackupOrchestrator: React.FC = () => {
           </div>
 
           {targetType !== 'all_mysql' && targetType !== 'all_postgres' && (
-            <div>
-              <label className="text-xs font-medium text-foreground">
-                {targetType === 'directory' ? 'Directory Path' : targetType === 'custom' ? 'Target Label' : 'Database Name'}
-              </label>
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-medium text-foreground">
+                  {targetType === 'directory'
+                    ? 'Directory Path'
+                    : targetType === 'custom'
+                      ? 'Target Label'
+                      : targetType === 'selected_mysql' || targetType === 'selected_postgres'
+                        ? 'Database Names (comma-separated: master + tenants)'
+                        : 'Database Name'}
+                </label>
+                {(targetType === 'selected_mysql' ||
+                  targetType === 'selected_postgres' ||
+                  targetType === 'mysql' ||
+                  targetType === 'postgres') && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={handleScanServerDbs}
+                    disabled={discoveringDbs || selectedServerIds.length === 0}
+                    className="h-6 px-2 text-[11px] gap-1"
+                  >
+                    {discoveringDbs ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <RefreshCw className="w-3 h-3" />
+                    )}
+                    Scan DBs
+                  </Button>
+                )}
+              </div>
               <Input
                 value={targetName}
                 onChange={(e) => setTargetName(e.target.value)}
-                placeholder={targetType === 'directory' ? '/var/www/app' : 'production_db'}
-                className="mt-1 h-8 text-xs font-mono bg-background"
+                placeholder={
+                  targetType === 'directory'
+                    ? '/var/www/app'
+                    : targetType === 'selected_mysql' || targetType === 'selected_postgres'
+                      ? 'master_db, tenant_1, tenant_2, tenant_3, tenant_4'
+                      : 'production_db'
+                }
+                className="h-8 text-xs font-mono bg-background"
               />
+              {discoveredDbs.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {discoveredDbs.map((db) => {
+                    const selectedList = targetName
+                      .split(/[\n,;]+/)
+                      .map((s) => s.trim())
+                      .filter(Boolean);
+                    const isSelected = selectedList.includes(db);
+                    return (
+                      <button
+                        key={db}
+                        type="button"
+                        onClick={() =>
+                          targetType === 'selected_mysql' || targetType === 'selected_postgres'
+                            ? toggleSelectedDbName(db)
+                            : setTargetName(db)
+                        }
+                        className={`px-2 py-0.5 rounded-md border text-[11px] font-mono transition-colors ${
+                          isSelected
+                            ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
+                            : 'border-border bg-background/70 text-muted-foreground hover:text-foreground'
+                        }`}
+                      >
+                        {isSelected ? '✓ ' : '+ '}
+                        {db}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
 
@@ -844,6 +994,19 @@ export const SystemBackupOrchestrator: React.FC = () => {
               />
             </div>
           </div>
+
+          {/* Cloud Path Formatter & Dump Format */}
+          <CloudPathFormatter
+            template={cloudPathTemplate}
+            onTemplateChange={setCloudPathTemplate}
+            dumpFormat={dumpFormat}
+            onDumpFormatChange={setDumpFormat}
+            cloudRootPrefix={cloudRootPrefix}
+            sampleServerName={sampleServer?.name || 'Dashi'}
+            sampleEnv={sampleServer?.environment || 'production'}
+            samplePolicyName={policyName || 'Nightly Backups'}
+            sampleDbNames={sampleDbList}
+          />
 
           {/* Lifecycle Policy Cards */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
@@ -1288,6 +1451,19 @@ export const SystemBackupOrchestrator: React.FC = () => {
                             Deletes local after upload
                           </span>
                         )}
+                        <div className="flex items-center gap-1 mt-1 flex-wrap">
+                          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-background/80 border border-border/60 text-muted-foreground">
+                            .{sched.dump_format || 'sql'}
+                          </span>
+                          {sched.cloud_path_template && (
+                            <span
+                              className="text-[10px] font-mono text-sky-400/90 truncate max-w-[180px]"
+                              title={sched.cloud_path_template}
+                            >
+                              {sched.cloud_path_template}
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="py-2.5 pr-3 align-top">
                         <Badge

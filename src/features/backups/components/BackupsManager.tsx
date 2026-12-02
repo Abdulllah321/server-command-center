@@ -63,6 +63,7 @@ import {
   parseCloudConfigIntoForm,
   type CloudConfigFormState,
 } from './CloudConfigFields';
+import { CloudPathFormatter } from './CloudPathFormatter';
 
 interface BackupsManagerProps {
   serverId: string;
@@ -111,8 +112,10 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
 
   // Schedule Form State
   const [schedName, setSchedName] = useState('');
-  const [schedTargetType, setSchedTargetType] = useState<'postgres' | 'all_postgres' | 'mysql' | 'all_mysql' | 'redis' | 'directory' | 'custom'>('postgres');
+  const [schedTargetType, setSchedTargetType] = useState<'postgres' | 'all_postgres' | 'selected_postgres' | 'mysql' | 'all_mysql' | 'selected_mysql' | 'redis' | 'directory' | 'custom'>('postgres');
   const [schedTargetName, setSchedTargetName] = useState('');
+  const [schedCloudPathTemplate, setSchedCloudPathTemplate] = useState('{root}/{server}/{datetime}');
+  const [schedDumpFormat, setSchedDumpFormat] = useState<'sql' | 'sql.gz'>('sql');
   const [schedCronPreset, setSchedCronPreset] = useState<string>('twice_daily_3_15');
   const [schedCustomCron, setSchedCustomCron] = useState<string>('0 3,15 * * *');
   const [schedTimezone, setSchedTimezone] = useState<string>('Asia/Karachi');
@@ -209,7 +212,9 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
   }, [serverId]);
 
   const fetchLiveDatabases = async (type: string, isSchedule = false) => {
-    if (type !== 'postgres' && type !== 'mysql' && type !== 'redis') return;
+    const normalizedType =
+      type === 'selected_postgres' ? 'postgres' : type === 'selected_mysql' ? 'mysql' : type;
+    if (normalizedType !== 'postgres' && normalizedType !== 'mysql' && normalizedType !== 'redis') return;
     if (isSchedule) {
       setSchedLoadingDbs(true);
       setSchedDbDiscoverError(null);
@@ -219,7 +224,7 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
     }
     try {
       const dbs = await listServerDatabases(serverId, {
-        target_type: type,
+        target_type: normalizedType,
         db_user: (isSchedule ? schedDbUser : dbUser).trim() || undefined,
         db_password: (isSchedule ? schedDbPassword : dbPassword).trim() || undefined,
         db_host: (isSchedule ? schedDbHost : dbHost).trim() || undefined,
@@ -267,7 +272,14 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
   }, [createModalOpen, targetType, serverId]);
 
   useEffect(() => {
-    if (scheduleModalOpen && (schedTargetType === 'postgres' || schedTargetType === 'mysql' || schedTargetType === 'redis')) {
+    if (
+      scheduleModalOpen &&
+      (schedTargetType === 'postgres' ||
+        schedTargetType === 'selected_postgres' ||
+        schedTargetType === 'mysql' ||
+        schedTargetType === 'selected_mysql' ||
+        schedTargetType === 'redis')
+    ) {
       fetchLiveDatabases(schedTargetType, true);
     }
   }, [scheduleModalOpen, schedTargetType, serverId]);
@@ -459,6 +471,8 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
         delete_local_after_upload: schedCloudProvider !== 'none' ? schedDeleteLocalAfterUpload : false,
         cloud_retention_count: schedCloudRetentionCount,
         organize_by_server_date: schedOrganizeByServerDate,
+        cloud_path_template: schedCloudPathTemplate.trim() || '{root}/{server}/{datetime}',
+        dump_format: schedDumpFormat,
         timezone: schedTimezone,
         enabled: true,
       };
@@ -1762,6 +1776,8 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
                 {[
                   { id: 'all_mysql', label: '🐬 All MySQL DBs' },
                   { id: 'all_postgres', label: '🐘 All PostgreSQL DBs' },
+                  { id: 'selected_mysql', label: '🐬 Selected MySQL DBs' },
+                  { id: 'selected_postgres', label: '🐘 Selected PostgreSQL DBs' },
                   { id: 'postgres', label: '🐘 PostgreSQL DB' },
                   { id: 'mysql', label: '🐬 MySQL DB' },
                   { id: 'redis', label: '⚡ Redis RDB' },
@@ -1795,16 +1811,26 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
               <div>
               <div className="flex items-center justify-between">
                 <label className="text-xs font-medium text-foreground">
-                  {schedTargetType === 'directory' ? 'Absolute Directory Path' : 'Database / Service Name'}
+                  {schedTargetType === 'directory'
+                    ? 'Absolute Directory Path'
+                    : schedTargetType === 'selected_mysql' || schedTargetType === 'selected_postgres'
+                      ? 'Databases (master + tenants, comma-separated)'
+                      : 'Database / Service Name'}
                 </label>
-                {(schedTargetType === 'postgres' || schedTargetType === 'mysql' || schedTargetType === 'redis') && (
+                {(schedTargetType === 'postgres' ||
+                  schedTargetType === 'selected_postgres' ||
+                  schedTargetType === 'mysql' ||
+                  schedTargetType === 'selected_mysql' ||
+                  schedTargetType === 'redis') && (
                   <div className="flex items-center gap-2">
                     {schedLoadingDbs ? (
                       <span className="text-[11px] text-muted-foreground flex items-center gap-1 font-mono">
                         <Loader2 className="h-3 w-3 animate-spin text-indigo-500" />
                         <span>Scanning...</span>
                       </span>
-                    ) : schedDiscoveredDbs.length > 0 ? (
+                    ) : schedDiscoveredDbs.length > 0 &&
+                      schedTargetType !== 'selected_mysql' &&
+                      schedTargetType !== 'selected_postgres' ? (
                       <button
                         type="button"
                         onClick={() => {
@@ -1832,7 +1858,54 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
                 )}
               </div>
 
-              {schedTargetType === 'directory' || schedTargetType === 'custom' || schedIsCustomTargetName || schedDiscoveredDbs.length === 0 ? (
+              {schedTargetType === 'selected_mysql' || schedTargetType === 'selected_postgres' ? (
+                <div className="mt-1 space-y-2">
+                  <Input
+                    placeholder="master_db, tenant_1, tenant_2, tenant_3, tenant_4"
+                    value={schedTargetName}
+                    onChange={e => setSchedTargetName(e.target.value)}
+                    required
+                    className="bg-background border-input text-foreground text-xs font-mono"
+                  />
+                  {schedDiscoveredDbs.length > 0 ? (
+                    <div className="flex flex-wrap gap-1.5">
+                      {schedDiscoveredDbs.map(db => {
+                        const selectedList = schedTargetName
+                          .split(/[\n,;]+/)
+                          .map(s => s.trim())
+                          .filter(Boolean);
+                        const isSelected = selectedList.includes(db);
+                        return (
+                          <button
+                            key={db}
+                            type="button"
+                            onClick={() => {
+                              const next = isSelected
+                                ? selectedList.filter(d => d !== db)
+                                : [...selectedList, db];
+                              setSchedTargetName(next.join(', '));
+                            }}
+                            className={`px-2 py-1 rounded-md border text-[11px] font-mono transition-colors ${
+                              isSelected
+                                ? 'border-indigo-500/60 bg-indigo-500/15 text-indigo-300'
+                                : 'border-border bg-background text-muted-foreground hover:text-foreground'
+                            }`}
+                          >
+                            {isSelected ? '✓ ' : '+ '}
+                            {db}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    !schedLoadingDbs && (
+                      <div className="text-[11px] text-muted-foreground">
+                        Enter comma-separated DB names or click Scan to pick from detected databases.
+                      </div>
+                    )
+                  )}
+                </div>
+              ) : schedTargetType === 'directory' || schedTargetType === 'custom' || schedIsCustomTargetName || schedDiscoveredDbs.length === 0 ? (
                 <div className="mt-1 space-y-1">
                   <Input
                     placeholder={
@@ -1935,7 +2008,12 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
               </div>
             )}
 
-            {(schedTargetType === 'postgres' || schedTargetType === 'all_postgres' || schedTargetType === 'mysql' || schedTargetType === 'all_mysql') && (
+            {(schedTargetType === 'postgres' ||
+              schedTargetType === 'selected_postgres' ||
+              schedTargetType === 'all_postgres' ||
+              schedTargetType === 'mysql' ||
+              schedTargetType === 'selected_mysql' ||
+              schedTargetType === 'all_mysql') && (
               <div className="border border-border bg-muted/40 rounded-xl p-3 space-y-2.5">
                 <button
                   type="button"
@@ -2320,6 +2398,40 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
                     <span className="text-muted-foreground">Delete local files after verified upload</span>
                     <Switch checked={schedDeleteLocalAfterUpload} onCheckedChange={setSchedDeleteLocalAfterUpload} />
                   </div>
+
+                  <CloudPathFormatter
+                    template={schedCloudPathTemplate}
+                    onTemplateChange={setSchedCloudPathTemplate}
+                    dumpFormat={schedDumpFormat}
+                    onDumpFormatChange={setSchedDumpFormat}
+                    cloudRootPrefix={(() => {
+                      const matching = cloudConfigs.filter(c => c.provider === schedCloudProvider);
+                      const cfg = matching.find(c => c.id === schedCloudConfigId) || matching[0];
+                      if (!cfg) return 'backups';
+                      try {
+                        const parsed = JSON.parse(cfg.config_json || '{}');
+                        return (parsed.root_folder || parsed.prefix || 'backups').replace(/^\/+|\/+$/g, '') || 'backups';
+                      } catch {
+                        return 'backups';
+                      }
+                    })()}
+                    samplePolicyName={schedName || 'Scheduled Backup'}
+                    sampleDbNames={(() => {
+                      if (
+                        schedTargetType === 'selected_mysql' ||
+                        schedTargetType === 'selected_postgres' ||
+                        schedTargetType === 'mysql' ||
+                        schedTargetType === 'postgres'
+                      ) {
+                        const parsed = schedTargetName
+                          .split(/[\n,;]+/)
+                          .map(s => s.trim())
+                          .filter(Boolean);
+                        if (parsed.length > 0) return parsed;
+                      }
+                      return ['master_db', 'tenant_1', 'tenant_2'];
+                    })()}
+                  />
                 </div>
               )}
             </div>

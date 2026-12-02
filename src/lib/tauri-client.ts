@@ -408,7 +408,7 @@ export interface BackupSchedule {
   id: string;
   server_id: string;
   name: string;
-  target_type: 'postgres' | 'all_postgres' | 'mysql' | 'all_mysql' | 'redis' | 'directory' | 'custom';
+  target_type: 'postgres' | 'all_postgres' | 'selected_postgres' | 'mysql' | 'all_mysql' | 'selected_mysql' | 'redis' | 'directory' | 'custom';
   target_name: string;
   cron_expression: string;
   destination_dir: string;
@@ -425,6 +425,8 @@ export interface BackupSchedule {
   cloud_retention_count?: number;
   organize_by_server_date?: boolean;
   timezone?: string;
+  cloud_path_template?: string;
+  dump_format?: 'sql' | 'sql.gz' | string;
   server_name?: string | null;
   server_hostname?: string | null;
   last_run_at: string | null;
@@ -436,7 +438,7 @@ export interface BackupSchedule {
 export interface CreateBackupScheduleOptions {
   server_id: string;
   name: string;
-  target_type: 'postgres' | 'all_postgres' | 'mysql' | 'all_mysql' | 'redis' | 'directory' | 'custom';
+  target_type: 'postgres' | 'all_postgres' | 'selected_postgres' | 'mysql' | 'all_mysql' | 'selected_mysql' | 'redis' | 'directory' | 'custom';
   target_name: string;
   cron_expression: string;
   destination_dir?: string;
@@ -455,12 +457,14 @@ export interface CreateBackupScheduleOptions {
   cloud_retention_count?: number;
   organize_by_server_date?: boolean;
   timezone?: string;
+  cloud_path_template?: string;
+  dump_format?: 'sql' | 'sql.gz' | string;
 }
 
 export interface DeployBackupScheduleOptions {
   server_ids: string[];
   name: string;
-  target_type: 'postgres' | 'all_postgres' | 'mysql' | 'all_mysql' | 'redis' | 'directory' | 'custom';
+  target_type: 'postgres' | 'all_postgres' | 'selected_postgres' | 'mysql' | 'all_mysql' | 'selected_mysql' | 'redis' | 'directory' | 'custom';
   target_name: string;
   cron_expression: string;
   destination_dir?: string;
@@ -478,6 +482,8 @@ export interface DeployBackupScheduleOptions {
   cloud_retention_count?: number;
   organize_by_server_date?: boolean;
   timezone?: string;
+  cloud_path_template?: string;
+  dump_format?: 'sql' | 'sql.gz' | string;
   replace_existing_by_name?: boolean;
 }
 
@@ -492,7 +498,7 @@ export interface DeployServerResult {
 export interface RunAllBackupsOptions {
   server_ids?: string[];
   schedule_ids?: string[];
-  target_type?: 'postgres' | 'all_postgres' | 'mysql' | 'all_mysql' | 'redis' | 'directory' | 'custom';
+  target_type?: 'postgres' | 'all_postgres' | 'selected_postgres' | 'mysql' | 'all_mysql' | 'selected_mysql' | 'redis' | 'directory' | 'custom';
   target_name?: string;
   destination_dir?: string;
   db_user?: string;
@@ -504,6 +510,8 @@ export interface RunAllBackupsOptions {
   cloud_retention_count?: number;
   organize_by_server_date?: boolean;
   timezone?: string;
+  cloud_path_template?: string;
+  dump_format?: 'sql' | 'sql.gz' | string;
 }
 
 export interface ServerBackupRunResult {

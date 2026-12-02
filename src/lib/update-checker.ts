@@ -3,7 +3,7 @@
  * Powered by Falah Tech (falah-tech.com)
  */
 
-export const APP_VERSION = '1.3.8';
+export const APP_VERSION = '1.3.9';
 export const GITHUB_REPO = 'Abdulllah321/server-command-center';
 
 export interface DocumentedRelease {
@@ -15,6 +15,15 @@ export interface DocumentedRelease {
 }
 
 export const DOCUMENTED_CHANGELOGS: Record<string, DocumentedRelease> = {
+  'v1.3.9': {
+    summary: 'Custom Cloud Backup Path Formatter, Popular Presets & Multi-Tenant DB Selection: Customize exact Dropbox/S3 folder hierarchies using tokens (`{root}`, `{server}`, `{datetime}`, `{date}`, `{time}`, `{env}`, `{policy}`) or 1-click popular presets, toggle Plain `.sql` vs Gzip `.sql.gz` dumps, and schedule selected multi-tenant/master databases.',
+    highlights: [
+      'Custom Cloud Path Formatter & Popular Presets: Choose from 6 popular presets (including `Client / Server -> Date-Time` `{root}/{server}/{datetime}`, `Environment -> Server -> Date-Time`, `Server -> Date -> Time`, etc.) or author custom token templates with a live folder tree preview.',
+      'Plain `.sql` vs Gzip `.sql.gz` Dump Format Toggle: Defaults to clean `<db>.sql` files inside each timestamped run folder (e.g. `Dropbox Root/backups/Dashi/2026-11-24_03-00AM/client_portal.sql`), with optional `.sql.gz` compression.',
+      'Multi-Tenant + Master Database Selection (`selected_mysql` & `selected_postgres`): Pick multiple specific databases (e.g., 4 tenant DBs + 1 master DB) via live server scan or comma-separated entry for recurring scheduled backups.',
+      'Smart Retention Pruning: Automatically adapts Dropbox old-run folder pruning across `{datetime}`, `{date}`, and `{time}` folder layouts.'
+    ]
+  },
   'v1.3.8': {
     summary: 'Dropbox Connection Probe & Error Redaction Fix: Fixed Dropbox `users/get_current_account` probe failures caused by empty-body `Content-Type: application/json` headers and fixed empty secret strings shredding error messages with `***REDACTED***` between every character.',
     highlights: [

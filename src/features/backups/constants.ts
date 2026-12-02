@@ -72,12 +72,95 @@ export const COMMON_BACKUP_TIMEZONES: TimezoneOption[] = [
   { value: 'LOCAL', label: 'Server System Local Time' },
 ];
 
+export interface CloudPathPreset {
+  id: string;
+  label: string;
+  template: string;
+  description: string;
+}
+
+export const CLOUD_PATH_PRESETS: CloudPathPreset[] = [
+  {
+    id: 'server_datetime',
+    label: 'Client / Server → Timestamp',
+    template: '{root}/{server}/{datetime}',
+    description: 'Dropbox Root / backups / Dashi / 2026-11-24_03-00AM / *.sql',
+  },
+  {
+    id: 'server_date_time',
+    label: 'Client / Server → Date / Time',
+    template: '{root}/{server}/{date}/{time}',
+    description: 'Daily folder with AM/PM subfolders inside each server',
+  },
+  {
+    id: 'env_server_datetime',
+    label: 'Environment → Client → Timestamp',
+    template: '{root}/{env}/{server}/{datetime}',
+    description: 'Separate production / staging / dev client folders',
+  },
+  {
+    id: 'server_policy_datetime',
+    label: 'Client → Policy → Timestamp',
+    template: '{root}/{server}/{policy}/{datetime}',
+    description: 'Separate subfolders for different recurring policies',
+  },
+  {
+    id: 'date_server_time',
+    label: 'Date → Client → Time',
+    template: '{root}/{date}/{server}/{time}',
+    description: 'Group all clients under each calendar date folder',
+  },
+  {
+    id: 'flat_root',
+    label: 'Flat Root Folder',
+    template: '{root}',
+    description: 'Upload all files directly into cloud root folder',
+  },
+];
+
+export const CLOUD_PATH_TOKENS = [
+  { token: '{root}', label: 'Root (/backups)' },
+  { token: '{server}', label: 'Server / Client' },
+  { token: '{datetime}', label: 'YYYY-MM-DD_hh-mmAM' },
+  { token: '{date}', label: 'YYYY-MM-DD' },
+  { token: '{time}', label: 'hh-mmAM' },
+  { token: '{env}', label: 'Environment' },
+  { token: '{policy}', label: 'Policy Name' },
+];
+
+export function previewCloudPathSegments(
+  template: string,
+  root = '/backups',
+  server = 'Dashi',
+  env = 'production',
+  policy = 'tenants-backup'
+): string[] {
+  const cleanRoot = (root || '/backups').trim().replace(/\/+$/, '') || '/backups';
+  const rendered = (template || '{root}/{server}/{datetime}')
+    .replace(/\{root\}/g, cleanRoot)
+    .replace(/\{server\}/g, server || 'Dashi')
+    .replace(/\{env\}/g, env || 'production')
+    .replace(/\{policy\}/g, policy || 'policy')
+    .replace(/\{datetime\}/g, '2026-11-24_03-00AM')
+    .replace(/\{date\}/g, '2026-11-24')
+    .replace(/\{time\}/g, '03-00AM');
+
+  return rendered
+    .split('/')
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
 export function formatBackupTargetBadge(targetType: string): string {
   switch (targetType) {
     case 'all_mysql':
       return 'All MySQL DBs';
+    case 'selected_mysql':
+      return 'Selected MySQL DBs';
     case 'all_postgres':
       return 'All PostgreSQL DBs';
+    case 'selected_postgres':
+      return 'Selected PostgreSQL DBs';
     case 'postgres':
       return 'PostgreSQL DB';
     case 'mysql':

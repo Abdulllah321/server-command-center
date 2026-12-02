@@ -1059,6 +1059,64 @@ fn default_utc_tz() -> String {
     "UTC".to_string()
 }
 
+fn default_cloud_path_template() -> String {
+    "{root}/{server}/{datetime}".to_string()
+}
+
+fn default_dump_format() -> String {
+    "sql".to_string()
+}
+
+fn sanitize_cloud_path_template(raw: Option<&str>) -> String {
+    let trimmed = raw.unwrap_or("").trim();
+    if trimmed.is_empty() {
+        default_cloud_path_template()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn normalize_dump_format(raw: Option<&str>) -> &'static str {
+    match raw.unwrap_or("").trim().to_lowercase().as_str() {
+        "sql.gz" | "gz" | "gzip" => "sql.gz",
+        _ => "sql",
+    }
+}
+
+fn render_cloud_path_preview(
+    template: &str,
+    root: &str,
+    server: &str,
+    env: &str,
+    policy: &str,
+    date: &str,
+    time: &str,
+) -> String {
+    let clean_root = normalize_dropbox_prefix(root);
+    let root_token = if clean_root.is_empty() { "" } else { clean_root.as_str() };
+    let datetime = format!("{}_{}", date, time);
+    let rendered = sanitize_cloud_path_template(Some(template))
+        .replace("{root}", root_token)
+        .replace("{server}", server)
+        .replace("{env}", env)
+        .replace("{policy}", policy)
+        .replace("{datetime}", &datetime)
+        .replace("{date}", date)
+        .replace("{time}", time);
+    let mut parts = Vec::new();
+    for seg in rendered.split('/') {
+        let s = seg.trim();
+        if !s.is_empty() {
+            parts.push(s);
+        }
+    }
+    if parts.is_empty() {
+        "/".to_string()
+    } else {
+        format!("/{}", parts.join("/"))
+    }
+}
+
 /// Splits incoming cloud config JSON into `(masked_public_json, secrets_only_json, secret_values_for_zeroize)`.
 /// Preserves existing Keychain/legacy secrets for fields left empty or masked unless `clear_<field>` is true.
 fn split_and_mask_cloud_config(
@@ -1484,7 +1542,7 @@ def prune_old_folders(parent_path, keep_count):
         })
         entries.extend(res.get("entries", []))
 
-    folders = [e for e in entries if e.get(".tag") == "folder" and TS_RE.match(e.get("name", ""))]
+    folders = [e for e in entries if e.get(".tag") == "folder" and (TS_RE.match(e.get("name", "")) or re.match(r"^\d{4}-\d{2}-\d{2}$", e.get("name", "")) or re.match(r"^\d{2}-\d{2}[AP]M$", e.get("name", "")))]
     if len(folders) <= keep_count:
         return
     folders.sort(key=sort_key_entry, reverse=True)
@@ -1772,6 +1830,10 @@ pub struct BackupSchedule {
     pub organize_by_server_date: bool,
     #[serde(default = "default_utc_tz")]
     pub timezone: String,
+    #[serde(default = "default_cloud_path_template")]
+    pub cloud_path_template: String,
+    #[serde(default = "default_dump_format")]
+    pub dump_format: String,
     #[serde(default)]
     pub server_name: Option<String>,
     #[serde(default)]
@@ -1872,7 +1934,7 @@ const BACKUP_SCHEDULE_SELECT_COLS: &str = "id, server_id, name, target_type, tar
     db_port, custom_command, storage_provider, storage_config,
     is_active, remote_script_path, last_run_at, last_status,
     created_at, updated_at, delete_local_after_upload, cloud_retention_count,
-    organize_by_server_date, timezone, cloud_config_id";
+    organize_by_server_date, timezone, cloud_config_id, cloud_path_template, dump_format";
 
 fn map_backup_schedule_row(r: &rusqlite::Row) -> rusqlite::Result<BackupSchedule> {
     let active_int: i32 = r.get(15)?;
@@ -1883,6 +1945,8 @@ fn map_backup_schedule_row(r: &rusqlite::Row) -> rusqlite::Result<BackupSchedule
     let org_by_date: i32 = r.get(23).unwrap_or(1);
     let tz: String = r.get::<_, Option<String>>(24).unwrap_or(None).unwrap_or_else(|| "UTC".to_string());
     let cloud_cfg_id: Option<String> = r.get(25).unwrap_or(None);
+    let path_tpl: String = r.get::<_, Option<String>>(26).unwrap_or(None).unwrap_or_else(default_cloud_path_template);
+    let dump_fmt: String = r.get::<_, Option<String>>(27).unwrap_or(None).unwrap_or_else(default_dump_format);
 
     Ok(BackupSchedule {
         id: r.get(0)?,
@@ -1910,6 +1974,8 @@ fn map_backup_schedule_row(r: &rusqlite::Row) -> rusqlite::Result<BackupSchedule
         cloud_retention_count: cloud_ret,
         organize_by_server_date: org_by_date != 0,
         timezone: if tz.trim().is_empty() { "UTC".to_string() } else { tz },
+        cloud_path_template: if path_tpl.trim().is_empty() { default_cloud_path_template() } else { path_tpl },
+        dump_format: normalize_dump_format(Some(&dump_fmt)).to_string(),
         server_name: None,
         server_hostname: None,
         last_run_at: r.get(17)?,
@@ -1961,6 +2027,8 @@ pub struct CreateBackupScheduleOptions {
     pub cloud_retention_count: Option<i64>,
     pub organize_by_server_date: Option<bool>,
     pub timezone: Option<String>,
+    pub cloud_path_template: Option<String>,
+    pub dump_format: Option<String>,
 }
 
 impl fmt::Debug for CreateBackupScheduleOptions {
@@ -2039,6 +2107,7 @@ struct CronScriptParams<'a> {
     schedule_id: &'a str,
     name: &'a str,
     server_slug: &'a str,
+    server_env: &'a str,
     target_type: &'a str,
     target_name: &'a str,
     destination_dir: &'a str,
@@ -2047,6 +2116,8 @@ struct CronScriptParams<'a> {
     cloud_retention_count: i64,
     organize_by_server_date: bool,
     timezone: &'a str,
+    cloud_path_template: &'a str,
+    dump_format: &'a str,
     db_user: Option<&'a str>,
     db_password: Option<&'a str>,
     db_host: Option<&'a str>,
@@ -2068,17 +2139,24 @@ fn generate_cron_backup_script(params: &CronScriptParams<'_>) -> String {
     } else {
         params.target_name.trim()
     };
-    let sanitized_target = effective_target.replace(['/', '\\', ' '], "_");
+    let is_multi_selected = target_type == "selected_mysql"
+        || target_type == "selected_postgres"
+        || ((target_type == "mysql" || target_type == "postgres") && effective_target.contains(','));
+    let is_batch_all = target_type == "all_mysql" || target_type == "all_postgres" || is_multi_selected;
+
+    let dump_ext = normalize_dump_format(Some(params.dump_format));
+    let dump_pipe_cmd = if dump_ext == "sql.gz" { "gzip -c" } else { "cat" };
+
+    let sanitized_target = effective_target.replace(['/', '\\', ' ', ','], "_");
     let (prefix, ext) = match target_type {
-        "postgres" | "all_postgres" => ("pg", "sql.gz"),
-        "mysql" | "all_mysql" => ("mysql", "sql.gz"),
+        "postgres" | "all_postgres" | "selected_postgres" => ("pg", dump_ext),
+        "mysql" | "all_mysql" | "selected_mysql" => ("mysql", dump_ext),
         "redis" => ("redis", "rdb"),
         _ => ("backup", "tar.gz"),
     };
 
-    let is_batch_all = target_type == "all_mysql" || target_type == "all_postgres";
     let default_port = match target_type {
-        "mysql" | "all_mysql" => 3306,
+        "mysql" | "all_mysql" | "selected_mysql" => 3306,
         "redis" => 6379,
         _ => 5432,
     };
@@ -2089,6 +2167,9 @@ fn generate_cron_backup_script(params: &CronScriptParams<'_>) -> String {
     let db_host_b64 = b64.encode(params.db_host.unwrap_or("").trim().as_bytes());
     let dest_dir_b64 = b64.encode(params.destination_dir.trim().as_bytes());
     let server_slug_b64 = b64.encode(params.server_slug.as_bytes());
+    let server_env_b64 = b64.encode(if params.server_env.trim().is_empty() { "production" } else { params.server_env.trim() }.as_bytes());
+    let policy_slug_b64 = b64.encode(normalize_server_slug(params.name).as_bytes());
+    let path_tpl_b64 = b64.encode(sanitize_cloud_path_template(Some(params.cloud_path_template)).as_bytes());
     let target_b64 = b64.encode(effective_target.as_bytes());
     let tz_b64 = b64.encode(if params.timezone.trim().is_empty() { "UTC" } else { params.timezone.trim() }.as_bytes());
     let custom_raw = params.custom_command.unwrap_or("").replace("{{dest}}", "\"$DEST_FILE\"");
@@ -2097,9 +2178,38 @@ fn generate_cron_backup_script(params: &CronScriptParams<'_>) -> String {
     let effective_delete_local = params.delete_local_after_upload && params.storage_provider != "none";
 
     let dump_logic = match target_type {
-        "postgres" => format!(
-            "{}\nscc_pg_dump_one \"$SCC_TARGET\" | gzip -c > \"$DEST_FILE\"\nCLOUD_SOURCE_PATH=\"$DEST_FILE\"",
-            pg_dump_helpers_bash()
+        "postgres" if !is_multi_selected => format!(
+            "{}\nscc_pg_dump_one \"$SCC_TARGET\" | {} > \"$DEST_FILE\"\nCLOUD_SOURCE_PATH=\"$DEST_FILE\"",
+            pg_dump_helpers_bash(),
+            dump_pipe_cmd
+        ),
+        "selected_postgres" | "postgres" => format!(
+            r#"{}
+IFS=',' read -ra RAW_DBS <<< "$SCC_TARGET"
+mkdir -p "$SCC_STAGE_DIR"
+DB_COUNT=0
+for RAW_DB in "${{RAW_DBS[@]}}"; do
+    DB_NAME=$(printf '%s' "$RAW_DB" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+    [ -z "$DB_NAME" ] && continue
+    SAFE_DB=$(printf '%s' "$DB_NAME" | tr '/\\ ' '___')
+    echo "[$(TZ="$SCC_TZ" date '+%Y-%m-%d %H:%M:%S')] Dumping selected PostgreSQL DB: $DB_NAME..."
+    scc_pg_dump_one "$DB_NAME" | {pipe} > "$SCC_STAGE_DIR/${{SAFE_DB}}.{dext}"
+    DB_COUNT=$((DB_COUNT + 1))
+done
+if [ "$DB_COUNT" -eq 0 ]; then
+    echo "ERROR: No valid PostgreSQL database names specified" >&2
+    exit 1
+fi
+echo "[$(TZ="$SCC_TZ" date '+%Y-%m-%d %H:%M:%S')] Completed $DB_COUNT selected PostgreSQL dump(s) into $SCC_STAGE_DIR"
+SIZE=$(python3 -c 'import glob,os; print(sum(os.path.getsize(p) for p in glob.glob(os.environ["SCC_STAGE_DIR"]+"/*.sql*")))' 2>/dev/null || cat "$SCC_STAGE_DIR"/*.sql* | wc -c | tr -d " ")
+CLOUD_SOURCE_PATH="$SCC_STAGE_DIR"
+if [ "$SCC_DELETE_LOCAL" -eq 0 ]; then
+    DEST_FILE="${{DEST_DIR%/}}/selected_postgres_${{SCC_SERVER_SLUG}}_${{RUN_TS}}.tar.gz"
+    tar -czf "$DEST_FILE" -C "$SCC_STAGE_DIR" .
+fi"#,
+            pg_dump_helpers_bash(),
+            pipe = dump_pipe_cmd,
+            dext = dump_ext,
         ),
         "all_postgres" => format!(
             r#"{}
@@ -2114,21 +2224,52 @@ while IFS= read -r DB_NAME; do
     [ -z "$DB_NAME" ] && continue
     SAFE_DB=$(printf '%s' "$DB_NAME" | tr '/\\ ' '___')
     echo "[$(TZ="$SCC_TZ" date '+%Y-%m-%d %H:%M:%S')] Dumping PostgreSQL DB: $DB_NAME..."
-    scc_pg_dump_one "$DB_NAME" | gzip -c > "$SCC_STAGE_DIR/${{SAFE_DB}}.sql.gz"
+    scc_pg_dump_one "$DB_NAME" | {pipe} > "$SCC_STAGE_DIR/${{SAFE_DB}}.{dext}"
     DB_COUNT=$((DB_COUNT + 1))
 done <<< "$DB_LIST"
 echo "[$(TZ="$SCC_TZ" date '+%Y-%m-%d %H:%M:%S')] Completed $DB_COUNT PostgreSQL dump(s) into $SCC_STAGE_DIR"
-SIZE=$(python3 -c 'import glob,os; print(sum(os.path.getsize(p) for p in glob.glob(os.environ["SCC_STAGE_DIR"]+"/*.sql.gz")))' 2>/dev/null || cat "$SCC_STAGE_DIR"/*.sql.gz | wc -c | tr -d " ")
+SIZE=$(python3 -c 'import glob,os; print(sum(os.path.getsize(p) for p in glob.glob(os.environ["SCC_STAGE_DIR"]+"/*.sql*")))' 2>/dev/null || cat "$SCC_STAGE_DIR"/*.sql* | wc -c | tr -d " ")
 CLOUD_SOURCE_PATH="$SCC_STAGE_DIR"
 if [ "$SCC_DELETE_LOCAL" -eq 0 ]; then
     DEST_FILE="${{DEST_DIR%/}}/all_postgres_${{SCC_SERVER_SLUG}}_${{RUN_TS}}.tar.gz"
     tar -czf "$DEST_FILE" -C "$SCC_STAGE_DIR" .
 fi"#,
-            pg_dump_helpers_bash()
+            pg_dump_helpers_bash(),
+            pipe = dump_pipe_cmd,
+            dext = dump_ext,
         ),
-        "mysql" => format!(
-            "{}\nscc_mysql_dump_one \"$SCC_TARGET\" | gzip -c > \"$DEST_FILE\"\nCLOUD_SOURCE_PATH=\"$DEST_FILE\"",
-            mysql_dump_helpers_bash()
+        "mysql" if !is_multi_selected => format!(
+            "{}\nscc_mysql_dump_one \"$SCC_TARGET\" | {} > \"$DEST_FILE\"\nCLOUD_SOURCE_PATH=\"$DEST_FILE\"",
+            mysql_dump_helpers_bash(),
+            dump_pipe_cmd
+        ),
+        "selected_mysql" | "mysql" => format!(
+            r#"{}
+IFS=',' read -ra RAW_DBS <<< "$SCC_TARGET"
+mkdir -p "$SCC_STAGE_DIR"
+DB_COUNT=0
+for RAW_DB in "${{RAW_DBS[@]}}"; do
+    DB_NAME=$(printf '%s' "$RAW_DB" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+    [ -z "$DB_NAME" ] && continue
+    SAFE_DB=$(printf '%s' "$DB_NAME" | tr '/\\ ' '___')
+    echo "[$(TZ="$SCC_TZ" date '+%Y-%m-%d %H:%M:%S')] Dumping selected MySQL DB: $DB_NAME..."
+    scc_mysql_dump_one "$DB_NAME" | {pipe} > "$SCC_STAGE_DIR/${{SAFE_DB}}.{dext}"
+    DB_COUNT=$((DB_COUNT + 1))
+done
+if [ "$DB_COUNT" -eq 0 ]; then
+    echo "ERROR: No valid MySQL/MariaDB database names specified" >&2
+    exit 1
+fi
+echo "[$(TZ="$SCC_TZ" date '+%Y-%m-%d %H:%M:%S')] Completed $DB_COUNT selected MySQL dump(s) into $SCC_STAGE_DIR"
+SIZE=$(python3 -c 'import glob,os; print(sum(os.path.getsize(p) for p in glob.glob(os.environ["SCC_STAGE_DIR"]+"/*.sql*")))' 2>/dev/null || cat "$SCC_STAGE_DIR"/*.sql* | wc -c | tr -d " ")
+CLOUD_SOURCE_PATH="$SCC_STAGE_DIR"
+if [ "$SCC_DELETE_LOCAL" -eq 0 ]; then
+    DEST_FILE="${{DEST_DIR%/}}/selected_mysql_${{SCC_SERVER_SLUG}}_${{RUN_TS}}.tar.gz"
+    tar -czf "$DEST_FILE" -C "$SCC_STAGE_DIR" .
+fi"#,
+            mysql_dump_helpers_bash(),
+            pipe = dump_pipe_cmd,
+            dext = dump_ext,
         ),
         "all_mysql" => format!(
             r#"{}
@@ -2143,17 +2284,19 @@ while IFS= read -r DB_NAME; do
     [ -z "$DB_NAME" ] && continue
     SAFE_DB=$(printf '%s' "$DB_NAME" | tr '/\\ ' '___')
     echo "[$(TZ="$SCC_TZ" date '+%Y-%m-%d %H:%M:%S')] Dumping MySQL DB: $DB_NAME..."
-    scc_mysql_dump_one "$DB_NAME" | gzip -c > "$SCC_STAGE_DIR/${{SAFE_DB}}.sql.gz"
+    scc_mysql_dump_one "$DB_NAME" | {pipe} > "$SCC_STAGE_DIR/${{SAFE_DB}}.{dext}"
     DB_COUNT=$((DB_COUNT + 1))
 done <<< "$DB_LIST"
 echo "[$(TZ="$SCC_TZ" date '+%Y-%m-%d %H:%M:%S')] Completed $DB_COUNT MySQL dump(s) into $SCC_STAGE_DIR"
-SIZE=$(python3 -c 'import glob,os; print(sum(os.path.getsize(p) for p in glob.glob(os.environ["SCC_STAGE_DIR"]+"/*.sql.gz")))' 2>/dev/null || cat "$SCC_STAGE_DIR"/*.sql.gz | wc -c | tr -d " ")
+SIZE=$(python3 -c 'import glob,os; print(sum(os.path.getsize(p) for p in glob.glob(os.environ["SCC_STAGE_DIR"]+"/*.sql*")))' 2>/dev/null || cat "$SCC_STAGE_DIR"/*.sql* | wc -c | tr -d " ")
 CLOUD_SOURCE_PATH="$SCC_STAGE_DIR"
 if [ "$SCC_DELETE_LOCAL" -eq 0 ]; then
     DEST_FILE="${{DEST_DIR%/}}/all_mysql_${{SCC_SERVER_SLUG}}_${{RUN_TS}}.tar.gz"
     tar -czf "$DEST_FILE" -C "$SCC_STAGE_DIR" .
 fi"#,
-            mysql_dump_helpers_bash()
+            mysql_dump_helpers_bash(),
+            pipe = dump_pipe_cmd,
+            dext = dump_ext,
         ),
         "redis" => r#"
 REDIS_BIN=$(command -v redis-cli || command -v valkey-cli || true)
@@ -2226,8 +2369,17 @@ CLOUD_SOURCE_PATH="$DEST_FILE"
 dbx_resolve_token
 
 if [ "$SCC_ORGANIZE_BY_DATE" -eq 1 ]; then
-    export DBX_REMOTE_DIR="${{DBX_PREFIX%/}}/${{SCC_SERVER_SLUG}}/${{RUN_TS}}"
-    export DBX_PRUNE_PARENT_DIR="${{DBX_PREFIX%/}}/${{SCC_SERVER_SLUG}}"
+    export DBX_REMOTE_DIR="$(scc_render_cloud_path "$DBX_PREFIX")"
+    case "$SCC_PATH_TEMPLATE" in
+        *"{{datetime}}"*|*"{{date}}"*|*"{{time}}"*)
+            DBX_PRUNE_PARENT_DIR=$(dirname "$DBX_REMOTE_DIR")
+            [ "$DBX_PRUNE_PARENT_DIR" = "/" ] && DBX_PRUNE_PARENT_DIR=""
+            export DBX_PRUNE_PARENT_DIR
+            ;;
+        *)
+            export DBX_PRUNE_PARENT_DIR=""
+            ;;
+    esac
 else
     export DBX_REMOTE_DIR="${{DBX_PREFIX%/}}"
     export DBX_PRUNE_PARENT_DIR=""
@@ -2303,7 +2455,8 @@ export S3_BUCKET S3_REGION S3_ENDPOINT S3_ACCESS_KEY S3_SECRET_KEY
 export S3_SOURCE_PATH="$CLOUD_SOURCE_PATH"
 
 if [ "$SCC_ORGANIZE_BY_DATE" -eq 1 ]; then
-    export S3_REMOTE_PREFIX="${{S3_BASE_PREFIX:+$S3_BASE_PREFIX/}}${{SCC_SERVER_SLUG}}/${{RUN_TS}}"
+    S3_RENDERED="$(scc_render_cloud_path "$S3_BASE_PREFIX")"
+    export S3_REMOTE_PREFIX="${{S3_RENDERED#/}}"
 else
     export S3_REMOTE_PREFIX="$S3_BASE_PREFIX"
 fi
@@ -2424,6 +2577,9 @@ SCC_PORT="{port_num}"
 DEST_DIR=$(printf '%s' '{dest_dir_b64}' | base64 -d)
 SCC_SERVER_SLUG=$(printf '%s' '{server_slug_b64}' | base64 -d)
 [ -z "$SCC_SERVER_SLUG" ] && SCC_SERVER_SLUG="$(hostname -s 2>/dev/null || echo server)"
+SCC_SERVER_ENV=$(printf '%s' '{server_env_b64}' | base64 -d)
+SCC_POLICY_SLUG=$(printf '%s' '{policy_slug_b64}' | base64 -d)
+SCC_PATH_TEMPLATE=$(printf '%s' '{path_tpl_b64}' | base64 -d)
 SCC_TARGET=$(printf '%s' '{target_b64}' | base64 -d)
 SCC_CUSTOM_CMD=$(printf '%s' '{custom_b64}' | base64 -d)
 export SCC_TZ=$(printf '%s' '{tz_b64}' | base64 -d)
@@ -2436,9 +2592,26 @@ PREFIX="{prefix}"
 SANITIZED_TARGET="{sanitized_target}"
 
 mkdir -p "$DEST_DIR"
-RUN_TS="$(TZ="$SCC_TZ" date +"%Y-%m-%d_%I-%M%p")"
+RUN_DATE="$(TZ="$SCC_TZ" date +"%Y-%m-%d")"
+RUN_TIME="$(TZ="$SCC_TZ" date +"%I-%M%p")"
+RUN_TS="${{RUN_DATE}}_${{RUN_TIME}}"
 RUN_ID="$(TZ="$SCC_TZ" date +%Y%m%d_%H%M%S)"
 export SCC_STAGE_DIR="${{DEST_DIR%/}}/${{SCC_SERVER_SLUG}}/${{RUN_TS}}"
+
+scc_render_cloud_path() {{
+    local BASE_ROOT="$1"
+    local P="$SCC_PATH_TEMPLATE"
+    P="${{P//\{{root\}}/$BASE_ROOT}}"
+    P="${{P//\{{server\}}/$SCC_SERVER_SLUG}}"
+    P="${{P//\{{env\}}/$SCC_SERVER_ENV}}"
+    P="${{P//\{{policy\}}/$SCC_POLICY_SLUG}}"
+    P="${{P//\{{datetime\}}/$RUN_TS}}"
+    P="${{P//\{{date\}}/$RUN_DATE}}"
+    P="${{P//\{{time\}}/$RUN_TIME}}"
+    P=$(printf '%s' "$P" | sed 's://*:/:g; s:/*$::')
+    [[ "$P" != /* ]] && P="/$P"
+    printf '%s' "$P"
+}}
 
 if [ "$SCC_ORGANIZE_BY_DATE" -eq 1 ]; then
     mkdir -p "$SCC_STAGE_DIR"
@@ -2539,6 +2712,9 @@ echo "[$(TZ="$SCC_TZ" date '+%Y-%m-%d %H:%M:%S')] Backup schedule execution comp
         port_num = port_num,
         dest_dir_b64 = dest_dir_b64,
         server_slug_b64 = server_slug_b64,
+        server_env_b64 = server_env_b64,
+        policy_slug_b64 = policy_slug_b64,
+        path_tpl_b64 = path_tpl_b64,
         target_b64 = target_b64,
         custom_b64 = custom_b64,
         tz_b64 = tz_b64,
@@ -2757,20 +2933,20 @@ async fn install_schedule_on_server(
         .filter(|s| !s.is_empty());
 
     // Resolve cloud config + server metadata briefly under DB lock (no lock held across SSH await)
-    let (resolved_provider, mut hydrated_cloud_cfg, mut masked_cloud_cfg, server_name, server_hostname) = {
+    let (resolved_provider, mut hydrated_cloud_cfg, mut masked_cloud_cfg, server_name, server_hostname, server_env) = {
         let conn = db.lock().map_err(|e| CommandError::Database(e.to_string()))?;
-        let (srv_name, srv_host) = conn
+        let (srv_name, srv_host, srv_env) = conn
             .query_row(
-                "SELECT name, hostname FROM servers WHERE id = ?1",
+                "SELECT name, hostname, environment FROM servers WHERE id = ?1",
                 rusqlite::params![target_server_id],
-                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)),
             )
             .map_err(|_| CommandError::NotFound(format!("Server '{}' not found", target_server_id)))?;
 
         if let Some(ref cid) = cloud_config_id_clean {
             let (prov, hydrated) = load_hydrated_cloud_config(&conn, cid)?;
             let masked = mask_cloud_config_for_ui(&hydrated, None);
-            (prov, Some(hydrated), Some(masked), srv_name, srv_host)
+            (prov, Some(hydrated), Some(masked), srv_name, srv_host, srv_env)
         } else {
             let prov = options
                 .storage_provider
@@ -2782,9 +2958,9 @@ async fn install_schedule_on_server(
             let raw_cfg = options.storage_config.as_deref().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
             if let Some(ref raw) = raw_cfg {
                 let (masked, _, _) = split_and_mask_cloud_config(raw, None)?;
-                (prov, raw_cfg, Some(masked), srv_name, srv_host)
+                (prov, raw_cfg, Some(masked), srv_name, srv_host, srv_env)
             } else {
-                (prov, None, None, srv_name, srv_host)
+                (prov, None, None, srv_name, srv_host, srv_env)
             }
         }
     };
@@ -2806,6 +2982,8 @@ async fn install_schedule_on_server(
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
         .unwrap_or("UTC");
+    let cloud_path_template = sanitize_cloud_path_template(options.cloud_path_template.as_deref());
+    let dump_format = normalize_dump_format(options.dump_format.as_deref()).to_string();
     let start_time = Instant::now();
     let server_slug = normalize_server_slug(&server_name);
 
@@ -2863,6 +3041,7 @@ fi
         schedule_id: &schedule_id,
         name,
         server_slug: &server_slug,
+        server_env: &server_env,
         target_type,
         target_name: &effective_target_name,
         destination_dir: dest_dir,
@@ -2871,6 +3050,8 @@ fi
         cloud_retention_count: cloud_retention,
         organize_by_server_date: organize_by_date,
         timezone,
+        cloud_path_template: &cloud_path_template,
+        dump_format: &dump_format,
         db_user: options.db_user.as_deref(),
         db_password: db_pass_clean,
         db_host: options.db_host.as_deref(),
@@ -2933,8 +3114,8 @@ crontab -l 2>/dev/null | grep "SCC_BACKUP_{id}"
                 db_port, custom_command, storage_provider, storage_config,
                 is_active, remote_script_path, last_status, created_at, updated_at,
                 delete_local_after_upload, cloud_retention_count, organize_by_server_date,
-                timezone, cloud_config_id
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, ?10, ?11, ?12, ?13, ?14, 1, ?15, 'active', ?16, ?16, ?17, ?18, ?19, ?20, ?21)",
+                timezone, cloud_config_id, cloud_path_template, dump_format
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, ?10, ?11, ?12, ?13, ?14, 1, ?15, 'active', ?16, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
             rusqlite::params![
                 schedule_id,
                 target_server_id,
@@ -2957,6 +3138,8 @@ crontab -l 2>/dev/null | grep "SCC_BACKUP_{id}"
                 if organize_by_date { 1 } else { 0 },
                 timezone,
                 cloud_config_id_clean,
+                cloud_path_template,
+                dump_format,
             ],
         ).map_err(|e| CommandError::Database(e.to_string()))?;
 
@@ -2999,6 +3182,8 @@ crontab -l 2>/dev/null | grep "SCC_BACKUP_{id}"
         cloud_retention_count: cloud_retention,
         organize_by_server_date: organize_by_date,
         timezone: timezone.to_string(),
+        cloud_path_template,
+        dump_format,
         server_name: Some(server_name),
         server_hostname: Some(server_hostname),
         last_run_at: None,
@@ -4508,6 +4693,8 @@ pub struct DeployBackupScheduleOptions {
     pub cloud_retention_count: Option<i64>,
     pub organize_by_server_date: Option<bool>,
     pub timezone: Option<String>,
+    pub cloud_path_template: Option<String>,
+    pub dump_format: Option<String>,
     pub replace_existing_by_name: Option<bool>,
 }
 
@@ -4554,6 +4741,8 @@ pub struct RunAllBackupsOptions {
     pub cloud_retention_count: Option<i64>,
     pub organize_by_server_date: Option<bool>,
     pub timezone: Option<String>,
+    pub cloud_path_template: Option<String>,
+    pub dump_format: Option<String>,
 }
 
 impl fmt::Debug for RunAllBackupsOptions {
@@ -4593,6 +4782,7 @@ pub async fn list_all_backup_schedules(
                 bs.is_active, bs.remote_script_path, bs.last_run_at, bs.last_status,
                 bs.created_at, bs.updated_at, bs.delete_local_after_upload, bs.cloud_retention_count,
                 bs.organize_by_server_date, bs.timezone, bs.cloud_config_id,
+                bs.cloud_path_template, bs.dump_format,
                 s.name, s.hostname
          FROM backup_schedules bs
          LEFT JOIN servers s ON s.id = bs.server_id
@@ -4601,8 +4791,8 @@ pub async fn list_all_backup_schedules(
 
     let rows = stmt.query_map([], |r| {
         let mut sched = map_backup_schedule_row(r)?;
-        sched.server_name = r.get(26).ok();
-        sched.server_hostname = r.get(27).ok();
+        sched.server_name = r.get(28).ok();
+        sched.server_hostname = r.get(29).ok();
         Ok(sched)
     }).map_err(|e| CommandError::Database(e.to_string()))?;
 
@@ -4674,6 +4864,8 @@ pub async fn deploy_backup_schedule_to_servers(
         cloud_retention_count: options.cloud_retention_count,
         organize_by_server_date: options.organize_by_server_date,
         timezone: options.timezone.clone(),
+        cloud_path_template: options.cloud_path_template.clone(),
+        dump_format: options.dump_format.clone(),
     };
 
     let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(5));
@@ -4706,6 +4898,8 @@ pub async fn deploy_backup_schedule_to_servers(
             cloud_retention_count: base_template.cloud_retention_count,
             organize_by_server_date: base_template.organize_by_server_date,
             timezone: base_template.timezone.clone(),
+            cloud_path_template: base_template.cloud_path_template.clone(),
+            dump_format: base_template.dump_format.clone(),
         };
 
         join_set.spawn(async move {
@@ -4847,12 +5041,27 @@ async fn execute_adhoc_server_backup(
     let cloud_retention = options.cloud_retention_count.unwrap_or(7).max(0);
     let organize_by_date = options.organize_by_server_date.unwrap_or(true);
     let timezone = options.timezone.as_deref().map(|s| s.trim()).filter(|s| !s.is_empty()).unwrap_or("UTC");
+    let cloud_path_template = sanitize_cloud_path_template(options.cloud_path_template.as_deref());
+    let dump_format = normalize_dump_format(options.dump_format.as_deref());
     let server_slug = normalize_server_slug(server_name);
+    let server_env = db
+        .lock()
+        .ok()
+        .and_then(|conn| {
+            conn.query_row(
+                "SELECT environment FROM servers WHERE id = ?1",
+                rusqlite::params![server_id],
+                |r| r.get::<_, String>(0),
+            )
+            .ok()
+        })
+        .unwrap_or_else(|| "production".to_string());
 
     let mut script = generate_cron_backup_script(&CronScriptParams {
         schedule_id: &adhoc_id,
         name: "Manual Fleet Sync",
         server_slug: &server_slug,
+        server_env: &server_env,
         target_type,
         target_name: &effective_target,
         destination_dir: dest_dir,
@@ -4861,6 +5070,8 @@ async fn execute_adhoc_server_backup(
         cloud_retention_count: cloud_retention,
         organize_by_server_date: organize_by_date,
         timezone,
+        cloud_path_template: &cloud_path_template,
+        dump_format,
         db_user: options.db_user.as_deref(),
         db_password: options.db_password.as_deref(),
         db_host: options.db_host.as_deref(),
@@ -5221,6 +5432,7 @@ mod tests {
             schedule_id: "sched-test-1",
             name: "Twice Daily MySQL",
             server_slug: "Prod-API-1",
+            server_env: "production",
             target_type: "all_mysql",
             target_name: "All MySQL Databases",
             destination_dir: "/var/backups",
@@ -5229,6 +5441,8 @@ mod tests {
             cloud_retention_count: 7,
             organize_by_server_date: true,
             timezone: "Asia/Karachi",
+            cloud_path_template: "{root}/{server}/{datetime}",
+            dump_format: "sql",
             db_user: Some("root"),
             db_password: Some("SuperDbPass!99"),
             db_host: Some("127.0.0.1"),
@@ -5247,9 +5461,74 @@ mod tests {
         assert!(script.contains("delete_v2"));
         assert!(script.contains("SCC_DELETE_LOCAL=1"));
         assert!(script.contains("cloud_remote_path"));
+        assert!(script.contains("scc_render_cloud_path"));
+        assert!(script.contains("${SAFE_DB}.sql"));
         // Verify secrets are base64 encoded rather than exposed raw in bash script
         assert!(!script.contains("SuperDbPass!99"));
         assert!(!script.contains("reftok1"));
+    }
+
+    #[test]
+    fn test_render_cloud_path_preview_and_selected_tenants_sql() {
+        assert_eq!(
+            render_cloud_path_preview(
+                "{root}/{server}/{datetime}",
+                "/backups",
+                "Dashi",
+                "production",
+                "Tenants",
+                "2026-11-24",
+                "03-00AM"
+            ),
+            "/backups/Dashi/2026-11-24_03-00AM"
+        );
+        assert_eq!(
+            render_cloud_path_preview(
+                "{root}/{env}/{server}/{date}/{time}",
+                "backups/",
+                "Daffy",
+                "production",
+                "Master",
+                "2026-11-24",
+                "03-00PM"
+            ),
+            "/backups/production/Daffy/2026-11-24/03-00PM"
+        );
+
+        let dropbox_cfg = serde_json::json!({
+            "auth_mode": "oauth_refresh",
+            "app_key": "appkey1",
+            "app_secret": "appsec1",
+            "refresh_token": "reftok1",
+            "prefix": "/backups"
+        }).to_string();
+
+        let script = generate_cron_backup_script(&CronScriptParams {
+            schedule_id: "sched-tenants",
+            name: "Master + 4 Tenants",
+            server_slug: "Dashi",
+            server_env: "production",
+            target_type: "selected_postgres",
+            target_name: "master_db, tenant_1, tenant_2, tenant_3, tenant_4",
+            destination_dir: "/var/backups",
+            retention_count: 7,
+            delete_local_after_upload: true,
+            cloud_retention_count: 7,
+            organize_by_server_date: true,
+            timezone: "Asia/Karachi",
+            cloud_path_template: "{root}/{server}/{datetime}",
+            dump_format: "sql",
+            db_user: None,
+            db_password: None,
+            db_host: None,
+            db_port: None,
+            custom_command: None,
+            storage_provider: "dropbox",
+            storage_config_json: Some(&dropbox_cfg),
+            script_dir: "/var/scripts",
+        });
+
+        assert!(script.contains("scc_pg_dump_one \"$DB_NAME\" | cat > \"$SCC_STAGE_DIR/${SAFE_DB}.sql\""));
     }
 
     #[test]
@@ -5283,6 +5562,8 @@ mod tests {
             cloud_retention_count: Some(7),
             organize_by_server_date: Some(true),
             timezone: Some("Asia/Karachi".into()),
+            cloud_path_template: Some("{root}/{server}/{datetime}".into()),
+            dump_format: Some("sql".into()),
             replace_existing_by_name: Some(true),
         };
         let dbg = format!("{:?}", deploy_opts);
