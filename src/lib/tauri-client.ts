@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
-import type { Server, AuthMethod, SudoMode, SudoTestResult, RebuildProfile, RebuildStep, CreateCredentialPayload, CredentialMetadataExtended, Application, CreateApplicationOptions, Command, ServerGroupTree, ServerGroup, UpdateGroupPayload, WindowsHelloStatus, RemoteFileEntry, RemoteDirectoryListing, RemoteFileContent, DownloadedFilePayload, UploadFileChunkPayload, EnvFileEntry, EnvVariableItem, EnvBackupEntry, EnvFileDetails, FleetServerResult, FleetExecutionSummary, DatabaseQueryResult, DatabaseConnectionStats, DatabaseSchemaSummary, DatabaseEngine, DatabaseCredentials, DatabaseConnectionItem, DatabaseTableInfo, CronJobItem, SaveCronJobPayload, CronRunResult, MetricPoint, MetricsHistoryRange, ProcessItem, ProcessSortBy, SslCertificate, SslOverview, IssueCertPayload, ProvisionPlan, ProvisionSessionInfo, ProvisionStep, ProvisionRecord, NewServerDetails } from '../types';
-export type { Server, AuthMethod, SudoMode, SudoTestResult, RebuildProfile, RebuildStep, CreateCredentialPayload, CredentialMetadataExtended, Application, CreateApplicationOptions, Command, ServerGroupTree, ServerGroup, UpdateGroupPayload, WindowsHelloStatus, RemoteFileEntry, RemoteDirectoryListing, RemoteFileContent, DownloadedFilePayload, UploadFileChunkPayload, EnvFileEntry, EnvVariableItem, EnvBackupEntry, EnvFileDetails, FleetServerResult, FleetExecutionSummary, DatabaseQueryResult, DatabaseConnectionStats, DatabaseSchemaSummary, DatabaseEngine, DatabaseCredentials, DatabaseConnectionItem, DatabaseTableInfo, CronJobItem, SaveCronJobPayload, CronRunResult, MetricPoint, MetricsHistoryRange, ProcessItem, ProcessSortBy, SslCertificate, SslOverview, IssueCertPayload, ProvisionPlan, ProvisionSessionInfo, ProvisionStep, ProvisionRecord, NewServerDetails };
+import type { Server, AuthMethod, SudoMode, SudoTestResult, RebuildProfile, RebuildStep, CreateCredentialPayload, CredentialMetadataExtended, Application, CreateApplicationOptions, Command, ServerGroupTree, ServerGroup, UpdateGroupPayload, WindowsHelloStatus, RemoteFileEntry, RemoteDirectoryListing, RemoteFileContent, DownloadedFilePayload, UploadFileChunkPayload, EnvFileEntry, EnvVariableItem, EnvBackupEntry, EnvFileDetails, FleetServerResult, FleetExecutionSummary, DatabaseQueryResult, DatabaseConnectionStats, DatabaseSchemaSummary, DatabaseEngine, DatabaseCredentials, DatabaseConnectionItem, DatabaseTableInfo, DatabaseTableStructure, DatabaseErdGraph, RedisKeyEntry, RedisKeyValue, CronJobItem, SaveCronJobPayload, CronRunResult, MetricPoint, MetricsHistoryRange, ProcessItem, ProcessSortBy, SslCertificate, SslOverview, IssueCertPayload, ProvisionPlan, ProvisionSessionInfo, ProvisionStep, ProvisionRecord, NewServerDetails } from '../types';
+export type { Server, AuthMethod, SudoMode, SudoTestResult, RebuildProfile, RebuildStep, CreateCredentialPayload, CredentialMetadataExtended, Application, CreateApplicationOptions, Command, ServerGroupTree, ServerGroup, UpdateGroupPayload, WindowsHelloStatus, RemoteFileEntry, RemoteDirectoryListing, RemoteFileContent, DownloadedFilePayload, UploadFileChunkPayload, EnvFileEntry, EnvVariableItem, EnvBackupEntry, EnvFileDetails, FleetServerResult, FleetExecutionSummary, DatabaseQueryResult, DatabaseConnectionStats, DatabaseSchemaSummary, DatabaseEngine, DatabaseCredentials, DatabaseConnectionItem, DatabaseTableInfo, DatabaseTableStructure, DatabaseErdGraph, RedisKeyEntry, RedisKeyValue, CronJobItem, SaveCronJobPayload, CronRunResult, MetricPoint, MetricsHistoryRange, ProcessItem, ProcessSortBy, SslCertificate, SslOverview, IssueCertPayload, ProvisionPlan, ProvisionSessionInfo, ProvisionStep, ProvisionRecord, NewServerDetails };
 
 export type CreateServerPayload = Omit<Server, 'id' | 'status' | 'last_checked_at' | 'created_at' | 'updated_at'> & {
   sudo_mode?: SudoMode;
@@ -1217,15 +1217,10 @@ export const openExternalUrl = async (url: string): Promise<void> => {
 
 export interface ExecuteDatabaseQueryOptions {
   serverId: string;
-  engine: 'postgres' | 'mysql' | 'redis';
+  engine: DatabaseEngine;
   database: string;
   query: string;
-  credentials?: {
-    host?: string;
-    port?: number;
-    user?: string;
-    password?: string;
-  };
+  credentials?: DatabaseCredentials;
   safeMode?: boolean;
   confirmationToken?: string;
 }
@@ -1244,14 +1239,9 @@ export const executeDatabaseQuery = async (opts: ExecuteDatabaseQueryOptions): P
 
 export const getDatabaseConnections = async (
   serverId: string,
-  engine: 'postgres' | 'mysql' | 'redis',
+  engine: DatabaseEngine,
   database?: string,
-  credentials?: {
-    host?: string;
-    port?: number;
-    user?: string;
-    password?: string;
-  }
+  credentials?: DatabaseCredentials
 ): Promise<DatabaseConnectionStats> => {
   return await invoke('get_database_connections', {
     serverId,
@@ -1263,14 +1253,9 @@ export const getDatabaseConnections = async (
 
 export const terminateDatabaseConnection = async (
   serverId: string,
-  engine: 'postgres' | 'mysql' | 'redis',
+  engine: DatabaseEngine,
   connectionId: string,
-  credentials?: {
-    host?: string;
-    port?: number;
-    user?: string;
-    password?: string;
-  },
+  credentials?: DatabaseCredentials,
   confirmationToken?: string
 ): Promise<string> => {
   return await invoke('terminate_database_connection', {
@@ -1284,19 +1269,76 @@ export const terminateDatabaseConnection = async (
 
 export const getDatabaseSchemaTables = async (
   serverId: string,
-  engine: 'postgres' | 'mysql' | 'redis',
+  engine: DatabaseEngine,
   database: string,
-  credentials?: {
-    host?: string;
-    port?: number;
-    user?: string;
-    password?: string;
-  }
+  credentials?: DatabaseCredentials
 ): Promise<DatabaseSchemaSummary> => {
   return await invoke('get_database_schema_tables', {
     serverId,
     engine,
     database,
+    credentials: credentials || null,
+  });
+};
+
+export const getTableStructure = async (
+  serverId: string,
+  engine: DatabaseEngine,
+  database: string,
+  tableName: string,
+  schema?: string,
+  credentials?: DatabaseCredentials
+): Promise<DatabaseTableStructure> => {
+  return await invoke('get_table_structure', {
+    serverId,
+    engine,
+    database,
+    tableName,
+    schema: schema || null,
+    credentials: credentials || null,
+  });
+};
+
+export const getDatabaseErd = async (
+  serverId: string,
+  engine: DatabaseEngine,
+  database: string,
+  credentials?: DatabaseCredentials
+): Promise<DatabaseErdGraph> => {
+  return await invoke('get_database_erd', {
+    serverId,
+    engine,
+    database,
+    credentials: credentials || null,
+  });
+};
+
+export const getRedisKeys = async (
+  serverId: string,
+  database: string,
+  pattern?: string,
+  limit?: number,
+  credentials?: DatabaseCredentials
+): Promise<RedisKeyEntry[]> => {
+  return await invoke('get_redis_keys', {
+    serverId,
+    database,
+    pattern: pattern || '*',
+    limit: limit || 100,
+    credentials: credentials || null,
+  });
+};
+
+export const getRedisKeyValue = async (
+  serverId: string,
+  database: string,
+  key: string,
+  credentials?: DatabaseCredentials
+): Promise<RedisKeyValue> => {
+  return await invoke('get_redis_key_value', {
+    serverId,
+    database,
+    key,
     credentials: credentials || null,
   });
 };

@@ -4282,6 +4282,18 @@ pub async fn list_server_databases(
             6379,
             r#"__scc_run_redis "INFO keyspace""#,
         ),
+        "sqlite" => (
+            0,
+            r#"find /var/www /opt /srv /root /home -maxdepth 4 -type f \( -name '*.db' -o -name '*.sqlite' -o -name '*.sqlite3' \) 2>/dev/null | head -n 50"#,
+        ),
+        "mongodb" => (
+            27017,
+            r#"__scc_run_mongo_js "return db.adminCommand({ listDatabases: 1 }).databases.map(d => d.name);" | python3 -c "import json,sys; print('\n'.join(json.load(sys.stdin)))" 2>/dev/null || true"#,
+        ),
+        "clickhouse" => (
+            9000,
+            r#"__scc_run_clickhouse_tsv "SELECT name FROM system.databases WHERE name NOT IN ('system', 'INFORMATION_SCHEMA', 'information_schema') ORDER BY name""#,
+        ),
         _ => (
             5432,
             r#"__scc_run_pg_tsv "SELECT datname FROM pg_database WHERE datistemplate = false ORDER BY datname;""#,

@@ -24,7 +24,15 @@ import {
   Trash2,
   AlertTriangle,
   Pencil,
-  Check
+  Check,
+  GitFork,
+  ListTree,
+  Key,
+  PanelLeft,
+  ArrowUpDown,
+  Plus,
+  FileCode2,
+  Sparkles
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -35,6 +43,8 @@ import {
   getDatabaseConnections, 
   terminateDatabaseConnection, 
   getDatabaseSchemaTables,
+  getTableStructure,
+  getDatabaseErd,
   listServerDatabases,
   requestConfirmation,
 } from '@/lib/tauri-client';
@@ -43,8 +53,13 @@ import type {
   DatabaseQueryResult,
   DatabaseConnectionStats,
   DatabaseSchemaSummary,
-  DatabaseTableInfo
+  DatabaseTableInfo,
+  DatabaseTableStructure,
+  DatabaseErdGraph,
 } from '@/types';
+import { TableStructureView } from './TableStructureView';
+import { DatabaseErdView } from './DatabaseErdView';
+import { RedisKeyBrowser } from './RedisKeyBrowser';
 import { toast } from 'sonner';
 
 interface DatabaseManagerProps {
@@ -159,11 +174,62 @@ const ENGINE_SNIPPETS: Record<DatabaseEngine, QuerySnippet[]> = {
       description: 'Safe cursor scan without blocking production server',
       query: `SCAN 0 COUNT 50`
     }
+  ],
+  sqlite: [
+    {
+      name: 'List All Tables & Views',
+      engine: 'sqlite',
+      description: 'Inspect tables, views, and indexes in this SQLite file',
+      query: `SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name;`
+    },
+    {
+      name: 'Database Page & Size Info',
+      engine: 'sqlite',
+      description: 'Check SQLite page count and page size',
+      query: `PRAGMA page_count; PRAGMA page_size;`
+    }
+  ],
+  mongodb: [
+    {
+      name: 'List Collections',
+      engine: 'mongodb',
+      description: 'List all collections in the selected database',
+      query: `return db.getCollectionNames();`
+    },
+    {
+      name: 'Database Stats',
+      engine: 'mongodb',
+      description: 'Show storage size, objects count, and indexes',
+      query: `return db.stats();`
+    }
+  ],
+  clickhouse: [
+    {
+      name: 'Top Tables by Disk Size',
+      engine: 'clickhouse',
+      description: 'Show ClickHouse tables ordered by compressed bytes',
+      query: `SELECT database, name, total_rows, formatReadableSize(total_bytes) AS size, engine FROM system.tables WHERE database = currentDatabase() ORDER BY total_bytes DESC LIMIT 30`
+    },
+    {
+      name: 'Running Queries',
+      engine: 'clickhouse',
+      description: 'Inspect active queries in system.processes',
+      query: `SELECT query_id, user, elapsed, formatReadableSize(memory_usage) AS mem, query FROM system.processes`
+    }
   ]
 };
 
+interface QueryTabItem {
+  id: string;
+  title: string;
+  query: string;
+  result: DatabaseQueryResult | null;
+  error: string | null;
+}
+
 export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOnline }) => {
-  const [activeTab, setActiveTab] = useState<'query' | 'connections' | 'schema'>('query');
+  const [activeTab, setActiveTab] = useState<'query' | 'structure' | 'erd' | 'redis_keys' | 'connections' | 'schema'>('query');
+  const [showSidebar, setShowSidebar] = useState<boolean>(true);
   const [engine, setEngine] = useState<DatabaseEngine>('postgres');
   const [selectedDb, setSelectedDb] = useState<string>('postgres');
   const [availableDbs, setAvailableDbs] = useState<string[]>(['postgres']);
@@ -183,14 +249,35 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
   // Safe mode
   const [safeMode, setSafeMode] = useState<boolean>(true);
 
-  // Query state
+  // Multi-tab Query state
+  const [queryTabs, setQueryTabs] = useState<QueryTabItem[]>([
+    {
+      id: 'tab-1',
+      title: 'Query 1',
+      query: 'SELECT * FROM information_schema.tables LIMIT 20;',
+      result: null,
+      error: null,
+    },
+  ]);
+  const [activeQueryTabId, setActiveQueryTabId] = useState<string>('tab-1');
   const [queryInput, setQueryInput] = useState<string>('SELECT * FROM information_schema.tables LIMIT 20;');
   const [isExecutingQuery, setIsExecutingQuery] = useState<boolean>(false);
   const [queryResult, setQueryResult] = useState<DatabaseQueryResult | null>(null);
   const [queryError, setQueryError] = useState<string | null>(null);
   const [resultFilter, setResultFilter] = useState<string>('');
+  const [sortCol, setSortCol] = useState<string | null>(null);
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
+  const [inspectedRow, setInspectedRow] = useState<Record<string, any> | null>(null);
   const [currentPage, setCurrentPage] = useState<number>(1);
   const pageSize = 25;
+
+  // Structure & ERD state
+  const [tableStructure, setTableStructure] = useState<DatabaseTableStructure | null>(null);
+  const [loadingStructure, setLoadingStructure] = useState<boolean>(false);
+  const [structureError, setStructureError] = useState<string | null>(null);
+  const [erdGraph, setErdGraph] = useState<DatabaseErdGraph | null>(null);
+  const [loadingErd, setLoadingErd] = useState<boolean>(false);
+  const [erdError, setErdError] = useState<string | null>(null);
 
   // History
   const [queryHistory, setQueryHistory] = useState<SavedQueryHistory[]>([]);
@@ -234,22 +321,36 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
     });
   };
 
-  const getDefaultDbForEngine = (eng: DatabaseEngine): string =>
-    eng === 'mysql' ? 'mysql' : eng === 'redis' ? 'db0' : 'postgres';
+  const getDefaultDbForEngine = (eng: DatabaseEngine): string => {
+    if (eng === 'mysql') return 'mysql';
+    if (eng === 'redis') return 'db0';
+    if (eng === 'mongodb') return 'test';
+    if (eng === 'clickhouse') return 'default';
+    if (eng === 'sqlite') return '';
+    return 'postgres';
+  };
 
   const handleEngineSwitch = (nextEngine: DatabaseEngine) => {
     const defDb = getDefaultDbForEngine(nextEngine);
     setEngine(nextEngine);
     setSelectedDb(defDb);
-    setAvailableDbs([defDb]);
+    setAvailableDbs(defDb ? [defDb] : []);
     setEditingCustomDb(false);
     setDbError(null);
     setSchemaSummary(null);
     setSchemaError(null);
+    setTableStructure(null);
+    setStructureError(null);
+    setErdGraph(null);
+    setErdError(null);
     setConnectionStats(null);
     setConnectionsError(null);
     setQueryResult(null);
     setQueryError(null);
+    setInspectedRow(null);
+    if (activeTab === 'redis_keys' && nextEngine !== 'redis') {
+      setActiveTab('query');
+    }
   };
 
   // Fetch databases list
@@ -299,15 +400,29 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
 
   // Adjust default query when engine changes
   useEffect(() => {
-    if (engine === 'postgres') {
-      setQueryInput('SELECT * FROM information_schema.tables LIMIT 20;');
-    } else if (engine === 'mysql') {
-      setQueryInput('SHOW TABLES;');
+    let defaultQ = 'SELECT * FROM information_schema.tables LIMIT 20;';
+    if (engine === 'mysql') {
+      defaultQ = 'SHOW TABLES;';
     } else if (engine === 'redis') {
-      setQueryInput('INFO all');
+      defaultQ = 'INFO all';
+    } else if (engine === 'sqlite') {
+      defaultQ = "SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name;";
+    } else if (engine === 'mongodb') {
+      defaultQ = 'return db.getCollectionNames();';
+    } else if (engine === 'clickhouse') {
+      defaultQ = 'SELECT name, engine, total_rows FROM system.tables WHERE database = currentDatabase() LIMIT 30;';
     }
+    setQueryInput(defaultQ);
     setQueryResult(null);
     setQueryError(null);
+    setSortCol(null);
+    setInspectedRow(null);
+    setQueryTabs((prev) =>
+      prev.map((t) =>
+        t.id === activeQueryTabId ? { ...t, query: defaultQ, result: null, error: null } : t
+      )
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [engine]);
 
   // Execute query handler
@@ -361,7 +476,14 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
       });
 
       setQueryResult(res);
+      setSortCol(null);
+      setInspectedRow(null);
       setCurrentPage(1);
+      setQueryTabs((prev) =>
+        prev.map((t) =>
+          t.id === activeQueryTabId ? { ...t, query: q, result: res, error: null } : t
+        )
+      );
 
       saveHistoryEntry({
         id: Math.random().toString(36).substring(7),
@@ -549,15 +671,161 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
     toast.success('Results copied to clipboard (TSV format)');
   };
 
-  // Filtered rows for query grid
+  const exportSqlInserts = () => {
+    if (!queryResult || queryResult.rows.length === 0) return;
+    const cols = queryResult.columns;
+    const tblName = tableStructure?.table_name || 'exported_table';
+    const colList = cols.map((c) => `"${c.replace(/"/g, '""')}"`).join(', ');
+    const stmts = queryResult.rows.map((row: Record<string, any>) => {
+      const vals = cols.map((c) => {
+        const v = row[c];
+        if (v === null || v === undefined) return 'NULL';
+        if (typeof v === 'number' || typeof v === 'boolean') return String(v);
+        const s = typeof v === 'object' ? JSON.stringify(v) : String(v);
+        return `'${s.replace(/'/g, "''")}'`;
+      });
+      return `INSERT INTO "${tblName}" (${colList}) VALUES (${vals.join(', ')});`;
+    });
+    const blob = new Blob([stmts.join('\n')], { type: 'text/sql' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', `${selectedDb}_${tblName}_${Date.now()}.sql`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    toast.success('Exported SQL INSERT statements');
+  };
+
+  const formatSqlQuery = () => {
+    const keywords = ['SELECT', 'FROM', 'WHERE', 'INNER JOIN', 'LEFT JOIN', 'RIGHT JOIN', 'JOIN', 'ON', 'GROUP BY', 'ORDER BY', 'HAVING', 'LIMIT', 'OFFSET', 'UNION', 'VALUES', 'SET'];
+    let formatted = queryInput.trim().replace(/\s+/g, ' ');
+    for (const kw of keywords) {
+      const re = new RegExp(`\\b${kw}\\b`, 'gi');
+      formatted = formatted.replace(re, `\n${kw}`);
+    }
+    formatted = formatted.replace(/^\n+/, '');
+    setQueryInput(formatted);
+    setQueryTabs((prev) => prev.map((t) => (t.id === activeQueryTabId ? { ...t, query: formatted } : t)));
+  };
+
+  const updateActiveQueryText = (nextText: string) => {
+    setQueryInput(nextText);
+    setQueryTabs((prev) => prev.map((t) => (t.id === activeQueryTabId ? { ...t, query: nextText } : t)));
+  };
+
+  const switchQueryTab = (tabId: string) => {
+    const found = queryTabs.find((t) => t.id === tabId);
+    if (!found) return;
+    setActiveQueryTabId(tabId);
+    setQueryInput(found.query);
+    setQueryResult(found.result);
+    setQueryError(found.error);
+    setSortCol(null);
+    setInspectedRow(null);
+    setCurrentPage(1);
+  };
+
+  const addQueryTab = (title?: string, initialQuery?: string) => {
+    const id = `tab-${Date.now()}`;
+    const q = initialQuery ?? '';
+    const nextTab: QueryTabItem = {
+      id,
+      title: title || `Query ${queryTabs.length + 1}`,
+      query: q,
+      result: null,
+      error: null,
+    };
+    setQueryTabs((prev) => [...prev, nextTab]);
+    setActiveQueryTabId(id);
+    setQueryInput(q);
+    setQueryResult(null);
+    setQueryError(null);
+    setSortCol(null);
+    setInspectedRow(null);
+    setCurrentPage(1);
+  };
+
+  const closeQueryTab = (tabId: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (queryTabs.length <= 1) return;
+    const remaining = queryTabs.filter((t) => t.id !== tabId);
+    setQueryTabs(remaining);
+    if (activeQueryTabId === tabId) {
+      const next = remaining[remaining.length - 1];
+      setActiveQueryTabId(next.id);
+      setQueryInput(next.query);
+      setQueryResult(next.result);
+      setQueryError(next.error);
+    }
+  };
+
+  const buildCurrentCreds = () => {
+    const portNum = dbPort ? parseInt(dbPort, 10) : undefined;
+    return dbHost.trim() || dbPort.trim() || dbUser.trim() || dbPass
+      ? {
+          host: dbHost.trim() || undefined,
+          port: portNum && !Number.isNaN(portNum) ? portNum : undefined,
+          user: dbUser.trim() || undefined,
+          password: dbPass || undefined,
+        }
+      : undefined;
+  };
+
+  const fetchTableStructure = async (tableName: string, schema?: string) => {
+    setActiveTab('structure');
+    setLoadingStructure(true);
+    setStructureError(null);
+    try {
+      const res = await getTableStructure(serverId, engine, selectedDb, tableName, schema, buildCurrentCreds());
+      setTableStructure(res);
+    } catch (err: any) {
+      setStructureError(err?.message || String(err));
+    } finally {
+      setLoadingStructure(false);
+    }
+  };
+
+  const fetchErdGraph = async () => {
+    setLoadingErd(true);
+    setErdError(null);
+    try {
+      const res = await getDatabaseErd(serverId, engine, selectedDb, buildCurrentCreds());
+      setErdGraph(res);
+    } catch (err: any) {
+      setErdError(err?.message || String(err));
+    } finally {
+      setLoadingErd(false);
+    }
+  };
+
+  // Filtered & sorted rows for query grid
   const filteredRows = useMemo(() => {
     if (!queryResult) return [];
-    if (!resultFilter.trim()) return queryResult.rows;
-    const lower = resultFilter.toLowerCase();
-    return queryResult.rows.filter((row: Record<string, any>) => {
-      return Object.values(row).some((v: any) => String(v ?? '').toLowerCase().includes(lower));
-    });
-  }, [queryResult, resultFilter]);
+    let rows = queryResult.rows;
+    if (resultFilter.trim()) {
+      const lower = resultFilter.toLowerCase();
+      rows = rows.filter((row: Record<string, any>) =>
+        Object.values(row).some((v: any) => String(v ?? '').toLowerCase().includes(lower))
+      );
+    }
+    if (sortCol) {
+      rows = [...rows].sort((a, b) => {
+        const va = a[sortCol];
+        const vb = b[sortCol];
+        if (va === vb) return 0;
+        if (va === null || va === undefined) return 1;
+        if (vb === null || vb === undefined) return -1;
+        if (typeof va === 'number' && typeof vb === 'number') {
+          return sortDir === 'asc' ? va - vb : vb - va;
+        }
+        const sa = String(va).toLowerCase();
+        const sb = String(vb).toLowerCase();
+        return sortDir === 'asc' ? sa.localeCompare(sb) : sb.localeCompare(sa);
+      });
+    }
+    return rows;
+  }, [queryResult, resultFilter, sortCol, sortDir]);
 
   const totalPages = Math.ceil(filteredRows.length / pageSize) || 1;
   const paginatedRows = useMemo(() => {
@@ -596,9 +864,21 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
   };
 
   const handleQuickSelectTable = (table: DatabaseTableInfo) => {
-    const qualifiedName = table.schema && table.schema !== 'public' ? `"${table.schema}"."${table.name}"` : `"${table.name}"`;
-    const q = engine === 'mysql' ? `SELECT * FROM \`${table.name}\` LIMIT 50;` : `SELECT * FROM ${qualifiedName} LIMIT 50;`;
-    setQueryInput(q);
+    let q = '';
+    if (engine === 'mysql' || engine === 'clickhouse') {
+      q = `SELECT * FROM \`${table.name}\` LIMIT 100;`;
+    } else if (engine === 'mongodb') {
+      q = `return db.getCollection('${table.name}').find({}).limit(50);`;
+    } else if (engine === 'sqlite') {
+      q = `SELECT * FROM "${table.name}" LIMIT 100;`;
+    } else {
+      const qualifiedName = table.schema && table.schema !== 'public' ? `"${table.schema}"."${table.name}"` : `"${table.name}"`;
+      q = `SELECT * FROM ${qualifiedName} LIMIT 100;`;
+    }
+    updateActiveQueryText(q);
+    setQueryTabs((prev) =>
+      prev.map((t) => (t.id === activeQueryTabId ? { ...t, title: table.name, query: q } : t))
+    );
     setActiveTab('query');
     handleRunQuery(q);
   };
@@ -609,40 +889,28 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
       <div className="border-b border-border/60 bg-card/40 p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           {/* Engine Selector */}
-          <div className="flex items-center gap-1.5 bg-muted/60 p-1 rounded-lg border border-border/50">
-            <button
-              onClick={() => handleEngineSwitch('postgres')}
-              className={`flex items-center gap-2 px-3 py-1.5 text-xs font-medium rounded-md transition-all ${
-                engine === 'postgres'
-                  ? 'bg-primary text-primary-foreground shadow-sm'
-                  : 'text-muted-foreground hover:text-foreground hover:bg-background/50'
-              }`}
-            >
-              <span>🐘</span>
-              <span>PostgreSQL</span>
-            </button>
-            <button
-              onClick={() => handleEngineSwitch('mysql')}
-              className={`flex items-center gap-2 px-3 py-1.5 text-xs font-medium rounded-md transition-all ${
-                engine === 'mysql'
-                  ? 'bg-primary text-primary-foreground shadow-sm'
-                  : 'text-muted-foreground hover:text-foreground hover:bg-background/50'
-              }`}
-            >
-              <span>🐬</span>
-              <span>MySQL / MariaDB</span>
-            </button>
-            <button
-              onClick={() => handleEngineSwitch('redis')}
-              className={`flex items-center gap-2 px-3 py-1.5 text-xs font-medium rounded-md transition-all ${
-                engine === 'redis'
-                  ? 'bg-primary text-primary-foreground shadow-sm'
-                  : 'text-muted-foreground hover:text-foreground hover:bg-background/50'
-              }`}
-            >
-              <span>🔴</span>
-              <span>Redis</span>
-            </button>
+          <div className="flex items-center gap-1 bg-muted/60 p-1 rounded-lg border border-border/50 flex-wrap">
+            {[
+              { id: 'postgres' as DatabaseEngine, icon: '🐘', label: 'PostgreSQL' },
+              { id: 'mysql' as DatabaseEngine, icon: '🐬', label: 'MySQL / MariaDB' },
+              { id: 'sqlite' as DatabaseEngine, icon: '🪶', label: 'SQLite' },
+              { id: 'mongodb' as DatabaseEngine, icon: '🍃', label: 'MongoDB' },
+              { id: 'clickhouse' as DatabaseEngine, icon: '⚡', label: 'ClickHouse' },
+              { id: 'redis' as DatabaseEngine, icon: '🔴', label: 'Redis' },
+            ].map((eng) => (
+              <button
+                key={eng.id}
+                onClick={() => handleEngineSwitch(eng.id)}
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md transition-all ${
+                  engine === eng.id
+                    ? 'bg-primary text-primary-foreground shadow-sm'
+                    : 'text-muted-foreground hover:text-foreground hover:bg-background/50'
+                }`}
+              >
+                <span>{eng.icon}</span>
+                <span>{eng.label}</span>
+              </button>
+            ))}
           </div>
 
           {/* Database Selector & Credentials Drawer Toggle */}
@@ -878,56 +1146,247 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
         )}
 
         {/* Sub-view Navigation Tabs */}
-        <div className="flex items-center gap-2 border-t border-border/40 pt-2">
-          <Button
-            variant={activeTab === 'query' ? 'default' : 'ghost'}
-            size="sm"
-            onClick={() => setActiveTab('query')}
-            className="text-xs h-7 gap-1.5"
-          >
-            <Play className="w-3.5 h-3.5" />
-            <span>Query Runner</span>
-          </Button>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/40 pt-2">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <Button
+              variant={showSidebar ? 'secondary' : 'ghost'}
+              size="sm"
+              onClick={() => setShowSidebar((prev) => !prev)}
+              className="text-xs h-7 px-2 gap-1"
+              title="Toggle Schema Explorer Sidebar"
+            >
+              <PanelLeft className="w-3.5 h-3.5" />
+            </Button>
 
-          <Button
-            variant={activeTab === 'connections' ? 'default' : 'ghost'}
-            size="sm"
-            onClick={() => setActiveTab('connections')}
-            className="text-xs h-7 gap-1.5"
-          >
-            <Activity className="w-3.5 h-3.5" />
-            <span>Active Connections</span>
-            {connectionStats && (
-              <Badge variant="secondary" className="px-1.5 py-0 text-[10px] ml-1">
-                {connectionStats.total_connections}
-              </Badge>
-            )}
-          </Button>
+            <Button
+              variant={activeTab === 'query' ? 'default' : 'ghost'}
+              size="sm"
+              onClick={() => setActiveTab('query')}
+              className="text-xs h-7 gap-1.5"
+            >
+              <Play className="w-3.5 h-3.5" />
+              <span>Query &amp; Data</span>
+            </Button>
 
-          <Button
-            variant={activeTab === 'schema' ? 'default' : 'ghost'}
-            size="sm"
-            onClick={() => setActiveTab('schema')}
-            className="text-xs h-7 gap-1.5"
-          >
-            <TableProperties className="w-3.5 h-3.5" />
-            <span>Tables & Schema</span>
-            {schemaSummary && (
-              <Badge variant="secondary" className="px-1.5 py-0 text-[10px] ml-1">
-                {schemaSummary.total_tables}
-              </Badge>
+            {engine !== 'redis' && (
+              <Button
+                variant={activeTab === 'structure' ? 'default' : 'ghost'}
+                size="sm"
+                onClick={() => setActiveTab('structure')}
+                className="text-xs h-7 gap-1.5"
+              >
+                <ListTree className="w-3.5 h-3.5" />
+                <span>Structure &amp; DDL</span>
+              </Button>
             )}
-          </Button>
+
+            {(engine === 'postgres' || engine === 'mysql' || engine === 'sqlite') && (
+              <Button
+                variant={activeTab === 'erd' ? 'default' : 'ghost'}
+                size="sm"
+                onClick={() => {
+                  setActiveTab('erd');
+                  if (!erdGraph) fetchErdGraph();
+                }}
+                className="text-xs h-7 gap-1.5"
+              >
+                <GitFork className="w-3.5 h-3.5" />
+                <span>ER Diagram</span>
+              </Button>
+            )}
+
+            {engine === 'redis' && (
+              <Button
+                variant={activeTab === 'redis_keys' ? 'default' : 'ghost'}
+                size="sm"
+                onClick={() => setActiveTab('redis_keys')}
+                className="text-xs h-7 gap-1.5"
+              >
+                <Key className="w-3.5 h-3.5" />
+                <span>Key Browser</span>
+              </Button>
+            )}
+
+            <Button
+              variant={activeTab === 'connections' ? 'default' : 'ghost'}
+              size="sm"
+              onClick={() => setActiveTab('connections')}
+              className="text-xs h-7 gap-1.5"
+            >
+              <Activity className="w-3.5 h-3.5" />
+              <span>Active Connections</span>
+              {connectionStats && (
+                <Badge variant="secondary" className="px-1.5 py-0 text-[10px] ml-1">
+                  {connectionStats.total_connections}
+                </Badge>
+              )}
+            </Button>
+
+            <Button
+              variant={activeTab === 'schema' ? 'default' : 'ghost'}
+              size="sm"
+              onClick={() => setActiveTab('schema')}
+              className="text-xs h-7 gap-1.5"
+            >
+              <TableProperties className="w-3.5 h-3.5" />
+              <span>Tables &amp; Schema</span>
+              {schemaSummary && (
+                <Badge variant="secondary" className="px-1.5 py-0 text-[10px] ml-1">
+                  {schemaSummary.total_tables}
+                </Badge>
+              )}
+            </Button>
+          </div>
+
+          {/* Direct DbGate Connection Link */}
+          <div className="flex items-center gap-1.5">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                const portMap: Record<DatabaseEngine, number> = {
+                  postgres: 5432,
+                  mysql: 3306,
+                  redis: 6379,
+                  sqlite: 0,
+                  mongodb: 27017,
+                  clickhouse: 9000,
+                };
+                const h = dbHost.trim() || '127.0.0.1';
+                const p = dbPort.trim() || String(portMap[engine]);
+                const u = dbUser.trim() || (engine === 'postgres' ? 'postgres' : engine === 'mysql' ? 'root' : '');
+                const scheme = engine === 'postgres' ? 'postgresql' : engine;
+                const connUri =
+                  engine === 'sqlite'
+                    ? `sqlite://${selectedDb || '/path/to/database.db'}`
+                    : `${scheme}://${u ? `${u}@` : ''}${h}:${p}/${selectedDb}`;
+                navigator.clipboard.writeText(connUri);
+                toast.success('Copied DbGate connection URI', {
+                  description: `${connUri} — Paste in DbGate "Connect via URL" (use Port Tunnels if bound to 127.0.0.1).`,
+                });
+                window.open(`dbgate://open?url=${encodeURIComponent(connUri)}`, '_blank');
+              }}
+              className="h-7 text-[11px] gap-1.5 border-indigo-500/40 text-indigo-300 hover:bg-indigo-500/15"
+              title="Open or copy connection URI for DbGate Desktop / Web"
+            >
+              <Sparkles className="w-3 h-3" />
+              <span>Open in DbGate</span>
+            </Button>
+          </div>
         </div>
       </div>
 
-      {/* Main Body Viewport */}
-      <div className="flex-1 overflow-hidden p-4 min-h-0">
+      {/* Main Body Viewport with Collapsible Schema Explorer Sidebar */}
+      <div className="flex-1 flex overflow-hidden min-h-0">
+        {showSidebar && (
+          <aside className="hidden lg:flex w-64 shrink-0 border-r border-border/60 bg-card/30 flex-col overflow-hidden">
+            <div className="px-3 py-2.5 border-b border-border/50 flex items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                Schema Explorer
+              </span>
+              <button
+                type="button"
+                onClick={() => fetchSchemaTables(true)}
+                className="text-muted-foreground hover:text-foreground"
+                title="Refresh objects"
+              >
+                <RotateCw className={`w-3 h-3 ${isLoadingSchema ? 'animate-spin' : ''}`} />
+              </button>
+            </div>
+            <div className="p-2 border-b border-border/40">
+              <div className="relative">
+                <Search className="w-3 h-3 text-muted-foreground absolute left-2 top-2" />
+                <Input
+                  value={schemaFilter}
+                  onChange={(e) => setSchemaFilter(e.target.value)}
+                  placeholder="Filter tables..."
+                  className="h-7 pl-7 text-[11px] font-mono bg-background"
+                />
+              </div>
+            </div>
+            <div className="flex-1 overflow-y-auto p-1.5 space-y-0.5">
+              {filteredTables.length === 0 ? (
+                <p className="text-[11px] text-muted-foreground text-center py-6 px-2">
+                  {isLoadingSchema ? 'Loading objects...' : 'No tables loaded yet.'}
+                </p>
+              ) : (
+                filteredTables.map((tbl) => (
+                  <div
+                    key={`${tbl.schema}.${tbl.name}`}
+                    className="group flex items-center justify-between gap-1 px-2 py-1.5 rounded-md hover:bg-muted/40 text-xs font-mono"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleQuickSelectTable(tbl)}
+                      className="flex items-center gap-1.5 min-w-0 flex-1 text-left"
+                      title={`Browse top 100 rows of ${tbl.name}`}
+                    >
+                      <TableProperties className="w-3 h-3 text-indigo-400 shrink-0" />
+                      <span className="truncate text-[11px] text-foreground">{tbl.name}</span>
+                    </button>
+                    <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => fetchTableStructure(tbl.name, tbl.schema)}
+                        className="p-1 rounded hover:bg-background text-muted-foreground hover:text-sky-400"
+                        title="Inspect Columns, Indexes, FKs & DDL"
+                      >
+                        <ListTree className="w-3 h-3" />
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </aside>
+        )}
+
+      <div className="flex-1 overflow-hidden p-4 min-h-0 flex flex-col">
         {/* ======================================================== */}
         {/* TAB 1: QUERY RUNNER                                       */}
         {/* ======================================================== */}
         {activeTab === 'query' && (
           <div className="flex flex-col h-full gap-3 overflow-hidden">
+            {/* Multi-Tab Query Bar */}
+            <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
+              {queryTabs.map((tab) => {
+                const active = tab.id === activeQueryTabId;
+                return (
+                  <div
+                    key={tab.id}
+                    onClick={() => switchQueryTab(tab.id)}
+                    className={`group flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-xs cursor-pointer shrink-0 transition-colors ${
+                      active
+                        ? 'bg-card border-indigo-500/50 text-foreground font-medium'
+                        : 'bg-muted/30 border-border/50 text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    <FileCode2 className="w-3 h-3 text-indigo-400" />
+                    <span className="max-w-[130px] truncate">{tab.title}</span>
+                    {queryTabs.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={(e) => closeQueryTab(tab.id, e)}
+                        className="opacity-60 hover:opacity-100 ml-0.5"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => addQueryTab()}
+                className="h-6 px-2 text-xs text-muted-foreground hover:text-foreground shrink-0"
+                title="New Query Tab"
+              >
+                <Plus className="w-3.5 h-3.5" />
+              </Button>
+            </div>
             {/* Query Editor Box */}
             <div className="border border-border rounded-lg bg-card overflow-hidden flex flex-col shadow-sm">
               <div className="flex items-center justify-between bg-muted/40 px-3 py-1.5 border-b border-border/60 text-xs">
@@ -972,11 +1431,23 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
                     <span>History</span>
                   </Button>
 
+                  {/* Format Button */}
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={formatSqlQuery}
+                    className="h-6 text-[11px] px-2 text-muted-foreground hover:text-foreground"
+                    title="Format SQL"
+                  >
+                    Format
+                  </Button>
+
                   {/* Clear Button */}
                   <Button
                     variant="ghost"
                     size="sm"
-                    onClick={() => setQueryInput('')}
+                    onClick={() => updateActiveQueryText('')}
                     className="h-6 text-[11px] px-2 text-muted-foreground hover:text-foreground"
                   >
                     Clear
@@ -1003,12 +1474,14 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
               <div className="relative">
                 <textarea
                   value={queryInput}
-                  onChange={(e) => setQueryInput(e.target.value)}
+                  onChange={(e) => updateActiveQueryText(e.target.value)}
                   onKeyDown={handleKeyDown}
                   placeholder={
                     engine === 'redis'
-                      ? 'Enter Redis command (e.g. INFO, DBSIZE, KEYS *, CLIENT LIST)...'
-                      : 'Enter SQL query (e.g. SELECT * FROM users LIMIT 10)...'
+                      ? 'Enter Redis command (e.g. INFO, DBSIZE, SCAN 0 COUNT 50)...'
+                      : engine === 'mongodb'
+                        ? "Enter MongoDB JS (e.g. return db.getCollection('users').find({}).limit(20);)..."
+                        : 'Enter SQL query (e.g. SELECT * FROM users LIMIT 10)...'
                   }
                   rows={4}
                   className="w-full bg-background p-3 text-xs font-mono text-foreground focus:outline-none resize-y min-h-[90px] border-none"
@@ -1117,12 +1590,17 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
                       <Download className="w-3 h-3" />
                       <span>JSON</span>
                     </Button>
+                    <Button variant="outline" size="sm" onClick={exportSqlInserts} className="h-7 text-xs gap-1 px-2.5">
+                      <Download className="w-3 h-3" />
+                      <span>SQL</span>
+                    </Button>
                   </div>
                 )}
               </div>
 
-              {/* Data Table */}
-              <div className="flex-1 overflow-auto min-h-0 bg-background/50">
+              {/* Data Table + Optional Row Detail Inspector */}
+              <div className="flex-1 flex overflow-hidden min-h-0 bg-background/50">
+              <div className="flex-1 overflow-auto min-h-0">
                 {!queryResult && !isExecutingQuery && (
                   <div className="h-full flex flex-col items-center justify-center text-muted-foreground p-6 text-center">
                     <Database className="w-10 h-10 mb-2 opacity-30 text-primary" />
@@ -1153,8 +1631,22 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
                       <tr>
                         <th className="py-2 px-3 text-[10px] text-muted-foreground font-mono w-12 border-r border-border/50 text-right">#</th>
                         {queryResult.columns.map((col: string) => (
-                          <th key={col} className="py-2 px-3 font-semibold text-foreground border-r border-border/50 whitespace-nowrap">
-                            {col}
+                          <th
+                            key={col}
+                            onClick={() => {
+                              if (sortCol === col) {
+                                setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
+                              } else {
+                                setSortCol(col);
+                                setSortDir('asc');
+                              }
+                            }}
+                            className="py-2 px-3 font-semibold text-foreground border-r border-border/50 whitespace-nowrap cursor-pointer hover:bg-muted select-none"
+                          >
+                            <span className="inline-flex items-center gap-1">
+                              <span>{col}</span>
+                              <ArrowUpDown className={`w-3 h-3 ${sortCol === col ? 'text-indigo-400' : 'opacity-30'}`} />
+                            </span>
                           </th>
                         ))}
                       </tr>
@@ -1163,7 +1655,13 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
                       {paginatedRows.map((row: Record<string, any>, idx: number) => {
                         const rowNum = (currentPage - 1) * pageSize + idx + 1;
                         return (
-                          <tr key={idx} className="hover:bg-muted/40 transition-colors">
+                          <tr
+                            key={idx}
+                            onClick={() => setInspectedRow(row)}
+                            className={`hover:bg-muted/40 transition-colors cursor-pointer ${
+                              inspectedRow === row ? 'bg-indigo-500/15' : ''
+                            }`}
+                          >
                             <td className="py-1.5 px-3 text-[10px] text-muted-foreground/70 border-r border-border/40 text-right select-none">
                               {rowNum}
                             </td>
@@ -1190,6 +1688,53 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
                     </tbody>
                   </table>
                 )}
+              </div>
+              {inspectedRow && (
+                <div className="w-80 shrink-0 border-l border-border bg-card/80 flex flex-col overflow-hidden">
+                  <div className="px-3 py-2 border-b border-border flex items-center justify-between">
+                    <span className="text-xs font-semibold text-foreground">Row / JSON Inspector</span>
+                    <button
+                      type="button"
+                      onClick={() => setInspectedRow(null)}
+                      className="text-muted-foreground hover:text-foreground"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <div className="flex-1 overflow-y-auto p-3 space-y-2.5 text-xs">
+                    {Object.entries(inspectedRow).map(([k, v]) => {
+                      let formatted = v === null || v === undefined ? 'NULL' : typeof v === 'object' ? JSON.stringify(v, null, 2) : String(v);
+                      if (typeof v === 'string' && (v.startsWith('{') || v.startsWith('['))) {
+                        try {
+                          formatted = JSON.stringify(JSON.parse(v), null, 2);
+                        } catch {
+                          // keep raw
+                        }
+                      }
+                      return (
+                        <div key={k} className="space-y-1">
+                          <div className="flex items-center justify-between">
+                            <span className="font-mono text-[11px] font-semibold text-sky-400">{k}</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                navigator.clipboard.writeText(formatted);
+                                toast.success(`Copied ${k}`);
+                              }}
+                              className="text-[10px] text-muted-foreground hover:text-foreground"
+                            >
+                              Copy
+                            </button>
+                          </div>
+                          <pre className="rounded bg-black/40 border border-border/60 p-2 font-mono text-[11px] text-foreground whitespace-pre-wrap break-all max-h-40 overflow-auto">
+                            {formatted}
+                          </pre>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
               </div>
 
               {/* Pagination Footer */}
@@ -1523,6 +2068,58 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
             </div>
           </div>
         )}
+
+        {/* ======================================================== */}
+        {/* TAB 4: STRUCTURE & DDL INSPECTOR                         */}
+        {/* ======================================================== */}
+        {activeTab === 'structure' && (
+          <div className="flex-1 overflow-auto min-h-0">
+            <TableStructureView
+              structure={tableStructure}
+              loading={loadingStructure}
+              error={structureError}
+              onBrowseTable={(tName, tSchema) =>
+                handleQuickSelectTable({
+                  name: tName,
+                  schema: tSchema || 'public',
+                  row_estimate: 0,
+                  total_size_pretty: '',
+                  table_type: 'BASE TABLE',
+                })
+              }
+              onInspectTable={(tName, tSchema) => fetchTableStructure(tName, tSchema)}
+            />
+          </div>
+        )}
+
+        {/* ======================================================== */}
+        {/* TAB 5: ER DIAGRAM                                        */}
+        {/* ======================================================== */}
+        {activeTab === 'erd' && (
+          <div className="flex-1 overflow-auto min-h-0">
+            <DatabaseErdView
+              erd={erdGraph}
+              loading={loadingErd}
+              error={erdError}
+              onRefresh={fetchErdGraph}
+              onInspectTable={(tName, tSchema) => fetchTableStructure(tName, tSchema)}
+            />
+          </div>
+        )}
+
+        {/* ======================================================== */}
+        {/* TAB 6: REDIS KEY BROWSER                                 */}
+        {/* ======================================================== */}
+        {activeTab === 'redis_keys' && engine === 'redis' && (
+          <div className="flex-1 overflow-auto min-h-0">
+            <RedisKeyBrowser
+              serverId={serverId}
+              database={selectedDb}
+              credentials={buildCurrentCreds()}
+            />
+          </div>
+        )}
+      </div>
       </div>
     </div>
   );

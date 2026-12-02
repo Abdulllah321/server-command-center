@@ -582,7 +582,7 @@ export interface FleetExecutionSummary {
   results: FleetServerResult[];
 }
 
-export type DatabaseEngine = 'postgres' | 'mysql' | 'redis';
+export type DatabaseEngine = 'postgres' | 'mysql' | 'redis' | 'sqlite' | 'mongodb' | 'clickhouse';
 
 export interface DatabaseCredentials {
   host?: string;
@@ -634,6 +634,77 @@ export interface DatabaseSchemaSummary {
   tables: DatabaseTableInfo[];
   total_tables: number;
   keyspaces: string[] | null;
+}
+
+export interface DatabaseColumnInfo {
+  name: string;
+  data_type: string;
+  nullable: boolean;
+  default_value: string | null;
+  is_primary_key: boolean;
+  extra: string;
+}
+
+export interface DatabaseIndexInfo {
+  name: string;
+  columns: string;
+  is_unique: boolean;
+  is_primary: boolean;
+  index_type: string;
+}
+
+export interface DatabaseForeignKeyInfo {
+  constraint_name: string;
+  column_name: string;
+  referenced_table: string;
+  referenced_schema: string;
+  referenced_column: string;
+  on_update: string;
+  on_delete: string;
+}
+
+export interface DatabaseTableStructure {
+  table_name: string;
+  schema: string;
+  engine: string;
+  columns: DatabaseColumnInfo[];
+  indexes: DatabaseIndexInfo[];
+  foreign_keys: DatabaseForeignKeyInfo[];
+  ddl: string;
+}
+
+export interface DatabaseErdTable {
+  name: string;
+  schema: string;
+  columns: DatabaseColumnInfo[];
+}
+
+export interface DatabaseErdEdge {
+  constraint_name: string;
+  from_table: string;
+  from_column: string;
+  to_table: string;
+  to_column: string;
+}
+
+export interface DatabaseErdGraph {
+  database: string;
+  engine: string;
+  tables: DatabaseErdTable[];
+  edges: DatabaseErdEdge[];
+}
+
+export interface RedisKeyEntry {
+  key: string;
+  key_type: string;
+  ttl_seconds: number;
+}
+
+export interface RedisKeyValue {
+  key: string;
+  key_type: string;
+  ttl_seconds: number;
+  value: string;
 }
 
 export interface CronJobItem {
