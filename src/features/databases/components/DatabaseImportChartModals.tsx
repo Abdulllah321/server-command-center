@@ -309,35 +309,102 @@ export const QuickResultChart: React.FC<QuickResultChartProps> = ({ result, rows
     [result.columns, rows]
   );
   const [labelCol, setLabelCol] = useState<string>(result.columns[0] || '');
-  const [valueCol, setValueCol] = useState<string>(numericCols[0] || result.columns[1] || result.columns[0] || '');
+  const [valueCol, setValueCol] = useState<string>(numericCols[0] || result.columns[0] || '');
+  const [aggMode, setAggMode] = useState<'SUM' | 'COUNT' | 'AVG' | 'MIN' | 'MAX'>('SUM');
+  const [dateBucket, setDateBucket] = useState<'none' | 'day' | 'month'>('none');
 
-  const chartRows = useMemo(() => {
-    return rows.slice(0, 25).map((r) => ({
-      label: String(r[labelCol] ?? 'NULL').slice(0, 24),
-      value: Number(r[valueCol]) || 0,
-    }));
-  }, [rows, labelCol, valueCol]);
+  const analytics = useMemo(() => {
+    const groups = new Map<string, { label: string; count: number; sum: number; min: number | null; max: number | null }>();
+    let grandSum = 0;
+    let grandNumCount = 0;
 
-  const maxVal = Math.max(1, ...chartRows.map((d) => Math.abs(d.value)));
+    for (const r of rows) {
+      let key = r[labelCol] === null || r[labelCol] === undefined ? 'NULL' : String(r[labelCol]);
+      if (dateBucket === 'day' && key.length >= 10) key = key.slice(0, 10);
+      else if (dateBucket === 'month' && key.length >= 7) key = key.slice(0, 7);
 
-  if (numericCols.length === 0) {
-    return (
-      <div className="p-8 text-center text-xs text-muted-foreground">
-        No numeric columns found in this result set to plot a chart.
-      </div>
-    );
-  }
+      const rawV = r[valueCol];
+      const numV = typeof rawV === 'number' ? rawV : Number(rawV);
+      const isNum = rawV !== null && rawV !== undefined && String(rawV).trim() !== '' && !Number.isNaN(numV);
+      if (isNum) {
+        grandSum += numV;
+        grandNumCount++;
+      }
+
+      if (!groups.has(key)) {
+        groups.set(key, { label: key, count: 0, sum: 0, min: isNum ? numV : null, max: isNum ? numV : null });
+      }
+      const g = groups.get(key)!;
+      g.count++;
+      if (isNum) {
+        g.sum += numV;
+        if (g.min === null || numV < g.min) g.min = numV;
+        if (g.max === null || numV > g.max) g.max = numV;
+      }
+    }
+
+    const items = Array.from(groups.values())
+      .map((g) => {
+        const avg = g.count > 0 ? g.sum / g.count : 0;
+        const val =
+          aggMode === 'COUNT'
+            ? g.count
+            : aggMode === 'AVG'
+              ? avg
+              : aggMode === 'MIN'
+                ? g.min ?? 0
+                : aggMode === 'MAX'
+                  ? g.max ?? 0
+                  : g.sum;
+        return {
+          label: g.label.slice(0, 28),
+          fullLabel: g.label,
+          count: g.count,
+          value: Number(val.toFixed(2)),
+        };
+      })
+      .sort((a, b) => b.value - a.value);
+
+    return {
+      items: items.slice(0, 30),
+      totalGroups: items.length,
+      totalRows: rows.length,
+      grandSum,
+      grandAvg: grandNumCount > 0 ? grandSum / grandNumCount : 0,
+    };
+  }, [rows, labelCol, valueCol, aggMode, dateBucket]);
+
+  const maxVal = Math.max(1, ...analytics.items.map((d) => Math.abs(d.value)));
 
   return (
     <div className="p-4 space-y-4">
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+        <div className="rounded-lg border border-border bg-card/60 p-2.5">
+          <span className="text-[10px] text-muted-foreground">Rows Analyzed</span>
+          <div className="text-base font-bold font-mono text-foreground">{analytics.totalRows.toLocaleString()}</div>
+        </div>
+        <div className="rounded-lg border border-border bg-card/60 p-2.5">
+          <span className="text-[10px] text-muted-foreground">Unique Groups</span>
+          <div className="text-base font-bold font-mono text-indigo-400">{analytics.totalGroups.toLocaleString()}</div>
+        </div>
+        <div className="rounded-lg border border-border bg-card/60 p-2.5">
+          <span className="text-[10px] text-muted-foreground">Total Sum ({valueCol})</span>
+          <div className="text-base font-bold font-mono text-emerald-400">{analytics.grandSum.toLocaleString()}</div>
+        </div>
+        <div className="rounded-lg border border-border bg-card/60 p-2.5">
+          <span className="text-[10px] text-muted-foreground">Average ({valueCol})</span>
+          <div className="text-base font-bold font-mono text-sky-400">{Number(analytics.grandAvg.toFixed(2)).toLocaleString()}</div>
+        </div>
+      </div>
+
       <div className="flex flex-wrap items-center gap-3 text-xs">
         <div className="flex items-center gap-1.5">
           <BarChart3 className="w-4 h-4 text-indigo-400" />
-          <span className="font-semibold">Quick Chart</span>
-          <Badge variant="outline" className="text-[10px]">Top 25 rows</Badge>
+          <span className="font-semibold">Pivot &amp; Chart</span>
+          <Badge variant="outline" className="text-[10px]">Top 30 groups</Badge>
         </div>
         <div className="flex items-center gap-1.5">
-          <span className="text-muted-foreground">Label:</span>
+          <span className="text-muted-foreground">Group By:</span>
           <select
             value={labelCol}
             onChange={(e) => setLabelCol(e.target.value)}
@@ -349,34 +416,62 @@ export const QuickResultChart: React.FC<QuickResultChartProps> = ({ result, rows
           </select>
         </div>
         <div className="flex items-center gap-1.5">
-          <span className="text-muted-foreground">Value:</span>
+          <span className="text-muted-foreground">Date:</span>
+          <select
+            value={dateBucket}
+            onChange={(e) => setDateBucket(e.target.value as any)}
+            className="h-7 rounded border border-border bg-background px-2 text-xs font-mono"
+          >
+            <option value="none">Exact</option>
+            <option value="day">Day</option>
+            <option value="month">Month</option>
+          </select>
+        </div>
+        <div className="flex items-center gap-1.5">
+          <span className="text-muted-foreground">Agg:</span>
+          <select
+            value={aggMode}
+            onChange={(e) => setAggMode(e.target.value as any)}
+            className="h-7 rounded border border-border bg-background px-2 text-xs font-mono"
+          >
+            <option value="SUM">SUM</option>
+            <option value="COUNT">COUNT</option>
+            <option value="AVG">AVG</option>
+            <option value="MIN">MIN</option>
+            <option value="MAX">MAX</option>
+          </select>
+        </div>
+        <div className="flex items-center gap-1.5">
+          <span className="text-muted-foreground">Metric:</span>
           <select
             value={valueCol}
             onChange={(e) => setValueCol(e.target.value)}
             className="h-7 rounded border border-border bg-background px-2 text-xs font-mono"
           >
-            {numericCols.map((c) => (
+            {(numericCols.length > 0 ? numericCols : result.columns).map((c) => (
               <option key={c} value={c}>{c}</option>
             ))}
           </select>
         </div>
       </div>
 
-      <div className="space-y-2 max-h-[340px] overflow-y-auto pr-2">
-        {chartRows.map((d, i) => {
+      <div className="space-y-2 max-h-[300px] overflow-y-auto pr-2">
+        {analytics.items.map((d, i) => {
           const pct = Math.min(100, Math.round((Math.abs(d.value) / maxVal) * 100));
           return (
             <div key={i} className="grid grid-cols-12 items-center gap-2 text-xs font-mono">
-              <div className="col-span-4 truncate text-muted-foreground text-right pr-2" title={d.label}>
+              <div className="col-span-4 truncate text-muted-foreground text-right pr-2" title={d.fullLabel}>
                 {d.label}
               </div>
-              <div className="col-span-6 h-5 bg-muted/40 rounded overflow-hidden">
+              <div className="col-span-5 h-5 bg-muted/40 rounded overflow-hidden">
                 <div
                   className="h-full bg-indigo-500/80 rounded transition-all"
                   style={{ width: `${pct}%` }}
                 />
               </div>
-              <div className="col-span-2 text-foreground text-right">{d.value.toLocaleString()}</div>
+              <div className="col-span-3 text-foreground text-right">
+                {d.value.toLocaleString()} <span className="text-[10px] text-muted-foreground">({d.count})</span>
+              </div>
             </div>
           );
         })}

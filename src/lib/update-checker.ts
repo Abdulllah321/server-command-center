@@ -4,7 +4,7 @@
  * Powered by Falah Tech (falah-tech.com)
  */
 
-export const APP_VERSION = '1.5.1';
+export const APP_VERSION = '1.5.2';
 export const GITHUB_REPO = 'Abdulllah321/server-command-center';
 
 export interface DocumentedRelease {
@@ -16,6 +16,13 @@ export interface DocumentedRelease {
 }
 
 export const DOCUMENTED_CHANGELOGS: Record<string, DocumentedRelease> = {
+  'v1.5.2': {
+    summary: 'No-Code VLOOKUP Join Builder & Instant Pivot / KPI Data Analytics: Auto-suggests and builds VLOOKUP / Unique-Key joins without SQL, and adds 1-click Pivot Group-By, Date Bucketing (Day/Month), KPI summary cards, and Excel (.xlsx) export to both FK Report and Query Chart.',
+    highlights: [
+      'No-Code VLOOKUP / Custom Join Builder: Auto-suggests matching `<table_id>` and `UNIQUE` key pairs across tables (even without formal Foreign Keys) and lets you add `LEFT` (VLOOKUP) or `INNER` joins via dropdowns.',
+      'Pivot & Analytics in FK Report + Query Chart: Instant KPI cards (`Rows`, `Unique Groups`, `Grand Sum`, `Average`), `Group By` column, `Date Bucket` (`Exact`, `Day`, `Month`), and `SUM` / `COUNT` / `AVG` / `MIN` / `MAX` ranked breakdown with Excel (`.xlsx`) export.'
+    ]
+  },
   'v1.5.1': {
     summary: 'Excel-Grade Grid Navigation, Double-Click Inline Cell Edit & Bottom-Right Fill Handle: Navigate cells with Arrow keys, extend selection with Shift+ArrowDown/Up or mouse drag, double-click any cell (or press F2) to edit inline directly in the table, and drag the bottom-right Fill Handle square down to clone values across rows.',
     highlights: [

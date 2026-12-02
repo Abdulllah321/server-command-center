@@ -4,6 +4,17 @@ All notable changes to **Server Command Center** are documented here. Individual
 
 ---
 
+## [v1.5.2](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.5.2) — 2026-12-02
+*Full notes: [v1.5.2.md](./v1.5.2.md)*
+
+No-Code VLOOKUP Join Builder & Instant Pivot / KPI Data Analytics: Auto-suggests and builds VLOOKUP / Unique-Key joins without SQL, and adds 1-click Pivot Group-By, Date Bucketing (Day/Month), KPI summary cards, and Excel (.xlsx) export to both FK Report and Query Chart.
+
+### Highlights
+- No-Code VLOOKUP / Custom Join Builder: Auto-suggests matching `<table_id>` and `UNIQUE` key pairs across tables (even without formal Foreign Keys) and lets you add `LEFT` (VLOOKUP) or `INNER` joins via dropdowns.
+- Pivot & Analytics in FK Report + Query Chart: Instant KPI cards (`Rows`, `Unique Groups`, `Grand Sum`, `Average`), `Group By` column, `Date Bucket` (`Exact`, `Day`, `Month`), and `SUM` / `COUNT` / `AVG` / `MIN` / `MAX` ranked breakdown with Excel (`.xlsx`) export.
+
+---
+
 ## [v1.5.1](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.5.1) — 2026-12-02
 *Full notes: [v1.5.1.md](./v1.5.1.md)*
 

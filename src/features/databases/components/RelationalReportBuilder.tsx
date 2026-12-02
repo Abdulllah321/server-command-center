@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  BarChart3,
   ChevronDown,
   ChevronRight,
   Download,
@@ -9,8 +10,11 @@ import {
   Link2,
   Loader2,
   Play,
+  Plus,
   RefreshCw,
+  Sparkles,
   Table2,
+  Trash2,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -37,6 +41,15 @@ interface RelationalReportBuilderProps {
   onOpenSqlInTab: (title: string, sql: string) => void;
 }
 
+interface CustomJoinSpec {
+  id: string;
+  targetTable: string;
+  joinType: 'LEFT' | 'INNER';
+  rootCol: string;
+  targetCol: string;
+  returnCols: string[];
+}
+
 export const RelationalReportBuilder: React.FC<RelationalReportBuilderProps> = ({
   serverId,
   engine,
@@ -50,7 +63,16 @@ export const RelationalReportBuilder: React.FC<RelationalReportBuilderProps> = (
   const [rootTable, setRootTable] = useState<string>('');
   const [selectedChildEdges, setSelectedChildEdges] = useState<string[]>([]);
   const [selectedParentEdges, setSelectedParentEdges] = useState<string[]>([]);
-  const [reportMode, setReportMode] = useState<'joined' | 'summary' | 'master_detail'>('joined');
+  const [customJoins, setCustomJoins] = useState<CustomJoinSpec[]>([]);
+  const [showAddJoin, setShowAddJoin] = useState<boolean>(false);
+  const [draftJoinTable, setDraftJoinTable] = useState<string>('');
+  const [draftJoinType, setDraftJoinType] = useState<'LEFT' | 'INNER'>('LEFT');
+  const [draftRootCol, setDraftRootCol] = useState<string>('');
+  const [draftTargetCol, setDraftTargetCol] = useState<string>('');
+  const [draftReturnCols, setDraftReturnCols] = useState<string[]>([]);
+
+  const [reportMode, setReportMode] = useState<'joined' | 'master_detail' | 'summary'>('joined');
+  const [outputTab, setOutputTab] = useState<'table' | 'analytics'>('table');
   const [dateCol, setDateCol] = useState<string>('');
   const [dateFrom, setDateFrom] = useState<string>('');
   const [dateTo, setDateTo] = useState<string>('');
@@ -59,6 +81,12 @@ export const RelationalReportBuilder: React.FC<RelationalReportBuilderProps> = (
   const [reportResult, setReportResult] = useState<DatabaseQueryResult | null>(null);
   const [reportError, setReportError] = useState<string | null>(null);
   const [expandedMasterKeys, setExpandedMasterKeys] = useState<Record<string, boolean>>({});
+
+  // Pivot / Analytics state
+  const [groupByCol, setGroupByCol] = useState<string>('');
+  const [dateBucket, setDateBucket] = useState<'none' | 'day' | 'month'>('none');
+  const [metricCol, setMetricCol] = useState<string>('');
+  const [aggFn, setAggFn] = useState<'SUM' | 'COUNT' | 'AVG' | 'MIN' | 'MAX'>('SUM');
 
   useEffect(() => {
     if (!erd && !loadingErd) {
@@ -69,7 +97,6 @@ export const RelationalReportBuilder: React.FC<RelationalReportBuilderProps> = (
 
   useEffect(() => {
     if (erd && erd.tables.length > 0 && !rootTable) {
-      // Prefer a table that has child FK references (like sales, orders, TransferRequest)
       const parentCounts = new Map<string, number>();
       for (const e of erd.edges) {
         parentCounts.set(e.to_table, (parentCounts.get(e.to_table) || 0) + 1);
@@ -93,7 +120,57 @@ export const RelationalReportBuilder: React.FC<RelationalReportBuilderProps> = (
     return erd.edges.filter((e) => e.from_table === rootTable);
   }, [erd, rootTable]);
 
-  // Auto-select first child edge when rootTable changes
+  // Auto-suggest VLOOKUP / Name-Matched joins for tables without formal FKs
+  const suggestedVlookups = useMemo(() => {
+    if (!erd || !rootTable) return [];
+    const rootObj = erd.tables.find((t) => t.name === rootTable);
+    if (!rootObj) return [];
+    const existingTargets = new Set([
+      ...childEdges.map((e) => e.from_table),
+      ...parentEdges.map((e) => e.to_table),
+      ...customJoins.map((j) => j.targetTable),
+    ]);
+
+    const suggestions: { targetTable: string; rootCol: string; targetCol: string; returnCols: string[] }[] = [];
+    for (const rc of rootObj.columns) {
+      const lower = rc.name.toLowerCase();
+      for (const tbl of erd.tables) {
+        if (tbl.name === rootTable || existingTargets.has(tbl.name)) continue;
+        const tblLow = tbl.name.toLowerCase();
+        const singular = tblLow.endsWith('s') ? tblLow.slice(0, -1) : tblLow;
+        const isIdMatch =
+          lower === `${tblLow}_id` ||
+          lower === `${singular}_id` ||
+          lower === `${tblLow}id` ||
+          lower === `${singular}id`;
+        const exactNonGeneric =
+          !['id', 'created_at', 'updated_at', 'deleted_at', 'status', 'name', 'type'].includes(lower) &&
+          tbl.columns.some((tc) => tc.name.toLowerCase() === lower);
+
+        if (isIdMatch) {
+          const pk = tbl.columns.find((c) => c.is_primary_key || c.name.toLowerCase() === 'id');
+          if (pk) {
+            const ret = tbl.columns
+              .filter((c) => c.name !== pk.name)
+              .slice(0, 3)
+              .map((c) => c.name);
+            suggestions.push({ targetTable: tbl.name, rootCol: rc.name, targetCol: pk.name, returnCols: ret });
+          }
+        } else if (exactNonGeneric) {
+          const matchCol = tbl.columns.find((tc) => tc.name.toLowerCase() === lower);
+          if (matchCol) {
+            const ret = tbl.columns
+              .filter((c) => c.name !== matchCol.name)
+              .slice(0, 3)
+              .map((c) => c.name);
+            suggestions.push({ targetTable: tbl.name, rootCol: rc.name, targetCol: matchCol.name, returnCols: ret });
+          }
+        }
+      }
+    }
+    return suggestions.slice(0, 8);
+  }, [erd, rootTable, childEdges, parentEdges, customJoins]);
+
   useEffect(() => {
     if (childEdges.length > 0) {
       setSelectedChildEdges([edgeKey(childEdges[0])]);
@@ -101,11 +178,21 @@ export const RelationalReportBuilder: React.FC<RelationalReportBuilderProps> = (
       setSelectedChildEdges([]);
     }
     setSelectedParentEdges([]);
+    setCustomJoins([]);
     const tbl = erd?.tables.find((t) => t.name === rootTable);
-    const dCol = tbl?.columns.find((c) =>
-      /date|created|time|at$/i.test(c.name) || /date|time/i.test(c.data_type)
+    const dCol = tbl?.columns.find(
+      (c) => /date|created|time|at$/i.test(c.name) || /date|time/i.test(c.data_type)
     );
     setDateCol(dCol?.name || '');
+    if (tbl && tbl.columns.length > 0) {
+      setDraftRootCol(tbl.columns[0].name);
+    }
+    const otherTbl = erd?.tables.find((t) => t.name !== rootTable);
+    if (otherTbl) {
+      setDraftJoinTable(otherTbl.name);
+      setDraftTargetCol(otherTbl.columns[0]?.name || '');
+      setDraftReturnCols(otherTbl.columns.slice(0, 3).map((c) => c.name));
+    }
   }, [rootTable, childEdges, erd]);
 
   function edgeKey(e: DatabaseErdEdge): string {
@@ -152,11 +239,34 @@ export const RelationalReportBuilder: React.FC<RelationalReportBuilderProps> = (
         `LEFT JOIN ${pQual} ${alias} ON ${alias}.${quoteIdent(e.to_column)} = r.${quoteIdent(e.from_column)}`
       );
       const labelCol =
-        pTbl?.columns.find((c) => /name|title|code|email|label/i.test(c.name)) || pTbl?.columns[1] || pTbl?.columns[0];
+        pTbl?.columns.find((c) => /name|title|code|email|label/i.test(c.name)) ||
+        pTbl?.columns[1] ||
+        pTbl?.columns[0];
       if (labelCol && reportMode !== 'summary') {
         selectCols.push(
           `${alias}.${quoteIdent(labelCol.name)} AS ${quoteIdent(`${e.to_table}_${labelCol.name}`)}`
         );
+      }
+    });
+
+    // Custom No-Code VLOOKUP / Unique-Key Joins
+    customJoins.forEach((cj, idx) => {
+      const alias = `v${idx + 1}`;
+      const vTbl = erd.tables.find((t) => t.name === cj.targetTable);
+      const vQual =
+        engine === 'postgres' && vTbl?.schema && vTbl.schema !== 'public'
+          ? `${quoteIdent(vTbl.schema)}.${quoteIdent(cj.targetTable)}`
+          : quoteIdent(cj.targetTable);
+      joins.push(
+        `${cj.joinType} JOIN ${vQual} ${alias} ON ${alias}.${quoteIdent(cj.targetCol)} = r.${quoteIdent(cj.rootCol)}`
+      );
+      if (reportMode !== 'summary') {
+        const ret = cj.returnCols.length > 0 ? cj.returnCols : (vTbl?.columns.slice(0, 3).map((c) => c.name) || []);
+        for (const rc of ret) {
+          selectCols.push(
+            `${alias}.${quoteIdent(rc)} AS ${quoteIdent(`${cj.targetTable}__${rc}`)}`
+          );
+        }
       }
     });
 
@@ -221,7 +331,7 @@ export const RelationalReportBuilder: React.FC<RelationalReportBuilderProps> = (
     return `SELECT ${allSelect.join(', ')}\nFROM ${rootQual} r${
       joins.length > 0 ? `\n${joins.join('\n')}` : ''
     }${whereSql}${groupSql}\nLIMIT ${Math.max(1, Math.min(1000, limit || 200))};`;
-  }, [erd, rootTable, childEdges, parentEdges, selectedChildEdges, selectedParentEdges, reportMode, dateCol, dateFrom, dateTo, limit, engine]);
+  }, [erd, rootTable, childEdges, parentEdges, selectedChildEdges, selectedParentEdges, customJoins, reportMode, dateCol, dateFrom, dateTo, limit, engine]);
 
   const runReport = async () => {
     if (!generatedSql) return;
@@ -237,6 +347,13 @@ export const RelationalReportBuilder: React.FC<RelationalReportBuilderProps> = (
         safeMode: true,
       });
       setReportResult(res);
+      if (res.columns.length > 0) {
+        setGroupByCol((prev) => (res.columns.includes(prev) ? prev : res.columns[0]));
+        const numC = res.columns.find((c) =>
+          res.rows.some((r) => typeof r[c] === 'number' || (typeof r[c] === 'string' && r[c] !== '' && !Number.isNaN(Number(r[c]))))
+        );
+        setMetricCol((prev) => (res.columns.includes(prev) ? prev : numC || res.columns[0]));
+      }
       toast.success(`Report generated: ${res.row_count} rows (${res.execution_time_ms}ms)`);
     } catch (err: any) {
       setReportError(err?.message || String(err));
@@ -245,7 +362,83 @@ export const RelationalReportBuilder: React.FC<RelationalReportBuilderProps> = (
     }
   };
 
-  // Group joined rows by root primary key for Master-Detail tree view
+  // Pivot / Group-By Analytics calculation
+  const pivotAnalysis = useMemo(() => {
+    if (!reportResult || reportResult.rows.length === 0 || !groupByCol) return null;
+    const groups = new Map<string, { key: string; count: number; sum: number; min: number | null; max: number | null }>();
+
+    let grandSum = 0;
+    let grandNumCount = 0;
+    for (const row of reportResult.rows) {
+      let rawKey = row[groupByCol] === null || row[groupByCol] === undefined ? 'NULL' : String(row[groupByCol]);
+      if (dateBucket === 'day' && rawKey.length >= 10) {
+        rawKey = rawKey.slice(0, 10);
+      } else if (dateBucket === 'month' && rawKey.length >= 7) {
+        rawKey = rawKey.slice(0, 7);
+      }
+
+      const rawMetric = row[metricCol];
+      const num = typeof rawMetric === 'number' ? rawMetric : Number(rawMetric);
+      const validNum = rawMetric !== null && rawMetric !== undefined && String(rawMetric).trim() !== '' && !Number.isNaN(num);
+      if (validNum) {
+        grandSum += num;
+        grandNumCount++;
+      }
+
+      if (!groups.has(rawKey)) {
+        groups.set(rawKey, {
+          key: rawKey,
+          count: 0,
+          sum: 0,
+          min: validNum ? num : null,
+          max: validNum ? num : null,
+        });
+      }
+      const g = groups.get(rawKey)!;
+      g.count++;
+      if (validNum) {
+        g.sum += num;
+        if (g.min === null || num < g.min) g.min = num;
+        if (g.max === null || num > g.max) g.max = num;
+      }
+    }
+
+    const rows = Array.from(groups.values())
+      .map((g) => {
+        const avg = g.count > 0 ? g.sum / g.count : 0;
+        const val =
+          aggFn === 'COUNT'
+            ? g.count
+            : aggFn === 'AVG'
+              ? avg
+              : aggFn === 'MIN'
+                ? g.min ?? 0
+                : aggFn === 'MAX'
+                  ? g.max ?? 0
+                  : g.sum;
+        return {
+          group: g.key,
+          count: g.count,
+          sum: g.sum,
+          avg: Number(avg.toFixed(2)),
+          min: g.min ?? 0,
+          max: g.max ?? 0,
+          value: Number(val.toFixed(2)),
+        };
+      })
+      .sort((a, b) => b.value - a.value);
+
+    const maxVal = Math.max(1, ...rows.map((r) => Math.abs(r.value)));
+    return {
+      rows,
+      maxVal,
+      totalGroups: rows.length,
+      totalRows: reportResult.rows.length,
+      grandSum,
+      grandAvg: grandNumCount > 0 ? grandSum / grandNumCount : 0,
+    };
+  }, [reportResult, groupByCol, dateBucket, metricCol, aggFn]);
+
   const masterDetailGroups = useMemo(() => {
     if (!reportResult || !erd || !rootTable) return [];
     const rootTblObj = erd.tables.find((t) => t.name === rootTable);
@@ -293,6 +486,7 @@ export const RelationalReportBuilder: React.FC<RelationalReportBuilderProps> = (
   }
 
   const rootTblObj = erd.tables.find((t) => t.name === rootTable);
+  const draftTargetTblObj = erd.tables.find((t) => t.name === draftJoinTable);
 
   return (
     <div className="space-y-4">
@@ -302,10 +496,10 @@ export const RelationalReportBuilder: React.FC<RelationalReportBuilderProps> = (
           <div>
             <h3 className="text-sm font-semibold text-foreground flex items-center gap-2">
               <GitMerge className="w-4 h-4 text-emerald-400" />
-              Relational Constraint Report Builder (Master + Child Items)
+              No-Code Relational Report &amp; VLOOKUP Analytics Builder
             </h3>
             <p className="text-xs text-muted-foreground">
-              Pick a parent table (e.g. <code className="text-sky-400">sales</code>) and auto-join its child line-item tables (e.g. <code className="text-emerald-400">sales_items</code>) using discovered Foreign Key constraints.
+              Pick a parent table (e.g. <code className="text-sky-400">sales</code>), include FK child items or VLOOKUP tables, and analyze with Pivot / Group-By in clicks.
             </p>
           </div>
           <Button size="sm" variant="outline" onClick={onLoadErd} className="h-7 text-xs gap-1.5">
@@ -315,7 +509,6 @@ export const RelationalReportBuilder: React.FC<RelationalReportBuilderProps> = (
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-          {/* Root Table */}
           <div>
             <label className="text-[11px] font-medium text-muted-foreground">Root / Parent Table</label>
             <select
@@ -334,7 +527,6 @@ export const RelationalReportBuilder: React.FC<RelationalReportBuilderProps> = (
             </select>
           </div>
 
-          {/* Report Mode */}
           <div>
             <label className="text-[11px] font-medium text-muted-foreground">Report Layout</label>
             <div className="mt-1 grid grid-cols-3 gap-1 bg-muted/40 p-0.5 rounded-md border border-border">
@@ -359,7 +551,6 @@ export const RelationalReportBuilder: React.FC<RelationalReportBuilderProps> = (
             </div>
           </div>
 
-          {/* Date Range + Limit */}
           <div className="grid grid-cols-3 gap-1.5">
             <div>
               <label className="text-[11px] font-medium text-muted-foreground">Date Col</label>
@@ -438,10 +629,10 @@ export const RelationalReportBuilder: React.FC<RelationalReportBuilderProps> = (
           <div className="rounded-lg border border-border/70 bg-background/50 p-3 space-y-2">
             <p className="text-[11px] font-semibold uppercase tracking-wider text-sky-400 flex items-center gap-1.5">
               <KeyRound className="w-3.5 h-3.5" />
-              Lookup / Parent Tables Referenced by `{rootTable}` ({parentEdges.length})
+              FK Lookup Tables ({parentEdges.length})
             </p>
             {parentEdges.length === 0 ? (
-              <p className="text-[11px] text-muted-foreground">No outgoing foreign keys from `{rootTable}`.</p>
+              <p className="text-[11px] text-muted-foreground">No formal outgoing foreign keys from `{rootTable}`.</p>
             ) : (
               <div className="flex flex-wrap gap-1.5">
                 {parentEdges.map((e) => {
@@ -472,10 +663,162 @@ export const RelationalReportBuilder: React.FC<RelationalReportBuilderProps> = (
           </div>
         </div>
 
+        {/* No-Code VLOOKUP / Custom Join Builder */}
+        <div className="rounded-lg border border-border/70 bg-background/50 p-3 space-y-2.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-indigo-400 flex items-center gap-1.5">
+              <Sparkles className="w-3.5 h-3.5" />
+              No-Code VLOOKUP / Unique-Key Joins ({customJoins.length})
+            </span>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => setShowAddJoin((v) => !v)}
+              className="h-6 text-[11px] gap-1 px-2"
+            >
+              <Plus className="w-3 h-3" />
+              Add VLOOKUP / Join
+            </Button>
+          </div>
+
+          {suggestedVlookups.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[10px] text-muted-foreground">Suggested matches:</span>
+              {suggestedVlookups.map((s) => (
+                <button
+                  key={`${s.targetTable}-${s.rootCol}`}
+                  type="button"
+                  onClick={() =>
+                    setCustomJoins((prev) => [
+                      ...prev,
+                      {
+                        id: `cj-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+                        targetTable: s.targetTable,
+                        joinType: 'LEFT',
+                        rootCol: s.rootCol,
+                        targetCol: s.targetCol,
+                        returnCols: s.returnCols,
+                      },
+                    ])
+                  }
+                  className="px-2 py-0.5 rounded border border-indigo-500/30 bg-indigo-500/10 text-indigo-300 hover:bg-indigo-500/20 text-[10px] font-mono"
+                >
+                  + {s.targetTable} ({s.rootCol} = {s.targetCol})
+                </button>
+              ))}
+            </div>
+          )}
+
+          {customJoins.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {customJoins.map((cj) => (
+                <div
+                  key={cj.id}
+                  className="inline-flex items-center gap-1.5 px-2 py-1 rounded border border-indigo-500/50 bg-indigo-500/15 text-[11px] font-mono text-indigo-200"
+                >
+                  <span>
+                    {cj.joinType} JOIN {cj.targetTable} ON {cj.rootCol} = {cj.targetCol}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setCustomJoins((prev) => prev.filter((x) => x.id !== cj.id))}
+                    className="text-rose-400 hover:text-rose-300"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {showAddJoin && (
+            <div className="grid grid-cols-1 sm:grid-cols-5 gap-2 pt-2 border-t border-border/50 items-end">
+              <div>
+                <label className="text-[10px] text-muted-foreground">Lookup Table</label>
+                <select
+                  value={draftJoinTable}
+                  onChange={(e) => {
+                    const tName = e.target.value;
+                    setDraftJoinTable(tName);
+                    const tObj = erd.tables.find((t) => t.name === tName);
+                    setDraftTargetCol(tObj?.columns[0]?.name || '');
+                    setDraftReturnCols(tObj?.columns.slice(0, 3).map((c) => c.name) || []);
+                  }}
+                  className="mt-1 w-full h-7 rounded border border-border bg-background px-1.5 text-[11px] font-mono"
+                >
+                  {erd.tables
+                    .filter((t) => t.name !== rootTable)
+                    .map((t) => (
+                      <option key={t.name} value={t.name}>{t.name}</option>
+                    ))}
+                </select>
+              </div>
+              <div>
+                <label className="text-[10px] text-muted-foreground">My Column ({rootTable})</label>
+                <select
+                  value={draftRootCol}
+                  onChange={(e) => setDraftRootCol(e.target.value)}
+                  className="mt-1 w-full h-7 rounded border border-border bg-background px-1.5 text-[11px] font-mono"
+                >
+                  {(rootTblObj?.columns || []).map((c) => (
+                    <option key={c.name} value={c.name}>{c.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="text-[10px] text-muted-foreground">Target Column</label>
+                <select
+                  value={draftTargetCol}
+                  onChange={(e) => setDraftTargetCol(e.target.value)}
+                  className="mt-1 w-full h-7 rounded border border-border bg-background px-1.5 text-[11px] font-mono"
+                >
+                  {(draftTargetTblObj?.columns || []).map((c) => (
+                    <option key={c.name} value={c.name}>{c.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="text-[10px] text-muted-foreground">Join Type</label>
+                <select
+                  value={draftJoinType}
+                  onChange={(e) => setDraftJoinType(e.target.value as 'LEFT' | 'INNER')}
+                  className="mt-1 w-full h-7 rounded border border-border bg-background px-1.5 text-[11px] font-mono"
+                >
+                  <option value="LEFT">LEFT (VLOOKUP)</option>
+                  <option value="INNER">INNER (Matching only)</option>
+                </select>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => {
+                  if (!draftJoinTable || !draftRootCol || !draftTargetCol) return;
+                  setCustomJoins((prev) => [
+                    ...prev,
+                    {
+                      id: `cj-${Date.now()}`,
+                      targetTable: draftJoinTable,
+                      joinType: draftJoinType,
+                      rootCol: draftRootCol,
+                      targetCol: draftTargetCol,
+                      returnCols: draftReturnCols,
+                    },
+                  ]);
+                  setShowAddJoin(false);
+                }}
+                className="h-7 text-xs bg-indigo-600 hover:bg-indigo-500 text-white"
+              >
+                Add Join
+              </Button>
+            </div>
+          )}
+        </div>
+
         {/* Generated SQL & Action Buttons */}
         <div className="space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-[11px] font-mono text-muted-foreground">Auto-Generated Constraint Report SQL</span>
+            <span className="text-[11px] font-mono text-muted-foreground">Auto-Generated SQL</span>
             <div className="flex items-center gap-2">
               <div className="flex items-center gap-1 text-[11px]">
                 <span className="text-muted-foreground">Limit:</span>
@@ -507,7 +850,7 @@ export const RelationalReportBuilder: React.FC<RelationalReportBuilderProps> = (
               </Button>
             </div>
           </div>
-          <pre className="rounded-lg bg-black/50 border border-border p-2.5 text-[11px] font-mono text-emerald-300 overflow-x-auto max-h-32">
+          <pre className="rounded-lg bg-black/50 border border-border p-2.5 text-[11px] font-mono text-emerald-300 overflow-x-auto max-h-28">
             {generatedSql}
           </pre>
         </div>
@@ -519,18 +862,33 @@ export const RelationalReportBuilder: React.FC<RelationalReportBuilderProps> = (
         </div>
       )}
 
-      {/* Report Results */}
+      {/* Report Results + Pivot Analytics */}
       {reportResult && (
         <div className="rounded-xl border border-border bg-card/50 overflow-hidden">
           <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-border bg-muted/20 text-xs">
             <div className="flex items-center gap-2">
-              <Table2 className="w-3.5 h-3.5 text-indigo-400" />
-              <span className="font-semibold">Report Output</span>
+              <button
+                type="button"
+                onClick={() => setOutputTab('table')}
+                className={`px-2.5 py-1 rounded text-xs font-medium flex items-center gap-1.5 ${
+                  outputTab === 'table' ? 'bg-indigo-600 text-white' : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                <Table2 className="w-3.5 h-3.5" />
+                Data ({reportResult.row_count})
+              </button>
+              <button
+                type="button"
+                onClick={() => setOutputTab('analytics')}
+                className={`px-2.5 py-1 rounded text-xs font-medium flex items-center gap-1.5 ${
+                  outputTab === 'analytics' ? 'bg-emerald-600 text-white' : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                <BarChart3 className="w-3.5 h-3.5" />
+                Pivot &amp; Analytics
+              </button>
               <Badge variant="outline" className="text-[10px] font-mono text-emerald-400">
                 {reportResult.execution_time_ms} ms
-              </Badge>
-              <Badge variant="outline" className="text-[10px] font-mono">
-                {reportResult.row_count} rows
               </Badge>
             </div>
             {reportResult.rows.length > 0 && (
@@ -540,13 +898,22 @@ export const RelationalReportBuilder: React.FC<RelationalReportBuilderProps> = (
                   size="sm"
                   variant="outline"
                   onClick={() => {
-                    exportRowsToXlsx(
-                      `${database}_${rootTable}_report_${Date.now()}.xlsx`,
-                      reportResult.columns,
-                      reportResult.rows,
-                      rootTable
-                    );
-                    toast.success('Exported Excel (.xlsx) report');
+                    if (outputTab === 'analytics' && pivotAnalysis) {
+                      exportRowsToXlsx(
+                        `${database}_${rootTable}_pivot_${Date.now()}.xlsx`,
+                        ['group', 'count', 'sum', 'avg', 'min', 'max'],
+                        pivotAnalysis.rows,
+                        `${rootTable}_pivot`
+                      );
+                    } else {
+                      exportRowsToXlsx(
+                        `${database}_${rootTable}_report_${Date.now()}.xlsx`,
+                        reportResult.columns,
+                        reportResult.rows,
+                        rootTable
+                      );
+                    }
+                    toast.success('Exported Excel (.xlsx)');
                   }}
                   className="h-7 text-xs gap-1 border-emerald-500/40 text-emerald-300"
                 >
@@ -574,7 +941,103 @@ export const RelationalReportBuilder: React.FC<RelationalReportBuilderProps> = (
             )}
           </div>
 
-          {reportMode === 'master_detail' ? (
+          {outputTab === 'analytics' && pivotAnalysis ? (
+            <div className="p-4 space-y-4">
+              {/* KPI Summary Cards */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                <div className="rounded-lg border border-border bg-background/60 p-3">
+                  <span className="text-[11px] text-muted-foreground">Total Records</span>
+                  <div className="text-lg font-bold font-mono text-foreground">{pivotAnalysis.totalRows.toLocaleString()}</div>
+                </div>
+                <div className="rounded-lg border border-border bg-background/60 p-3">
+                  <span className="text-[11px] text-muted-foreground">Unique Groups</span>
+                  <div className="text-lg font-bold font-mono text-indigo-400">{pivotAnalysis.totalGroups.toLocaleString()}</div>
+                </div>
+                <div className="rounded-lg border border-border bg-background/60 p-3">
+                  <span className="text-[11px] text-muted-foreground">Grand Sum ({metricCol})</span>
+                  <div className="text-lg font-bold font-mono text-emerald-400">{pivotAnalysis.grandSum.toLocaleString()}</div>
+                </div>
+                <div className="rounded-lg border border-border bg-background/60 p-3">
+                  <span className="text-[11px] text-muted-foreground">Average ({metricCol})</span>
+                  <div className="text-lg font-bold font-mono text-sky-400">{Number(pivotAnalysis.grandAvg.toFixed(2)).toLocaleString()}</div>
+                </div>
+              </div>
+
+              {/* Pivot Controls */}
+              <div className="flex flex-wrap items-center gap-3 text-xs bg-muted/20 p-2.5 rounded-lg border border-border">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-muted-foreground">Group By:</span>
+                  <select
+                    value={groupByCol}
+                    onChange={(e) => setGroupByCol(e.target.value)}
+                    className="h-7 rounded border border-border bg-background px-2 font-mono text-xs"
+                  >
+                    {reportResult.columns.map((c) => (
+                      <option key={c} value={c}>{c.replace(/__/g, '.')}</option>
+                    ))}
+                  </select>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="text-muted-foreground">Date Bucket:</span>
+                  <select
+                    value={dateBucket}
+                    onChange={(e) => setDateBucket(e.target.value as any)}
+                    className="h-7 rounded border border-border bg-background px-2 font-mono text-xs"
+                  >
+                    <option value="none">Exact Value</option>
+                    <option value="day">By Day (YYYY-MM-DD)</option>
+                    <option value="month">By Month (YYYY-MM)</option>
+                  </select>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="text-muted-foreground">Function:</span>
+                  <select
+                    value={aggFn}
+                    onChange={(e) => setAggFn(e.target.value as any)}
+                    className="h-7 rounded border border-border bg-background px-2 font-mono text-xs"
+                  >
+                    <option value="SUM">SUM</option>
+                    <option value="COUNT">COUNT</option>
+                    <option value="AVG">AVG</option>
+                    <option value="MIN">MIN</option>
+                    <option value="MAX">MAX</option>
+                  </select>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="text-muted-foreground">Metric:</span>
+                  <select
+                    value={metricCol}
+                    onChange={(e) => setMetricCol(e.target.value)}
+                    className="h-7 rounded border border-border bg-background px-2 font-mono text-xs"
+                  >
+                    {reportResult.columns.map((c) => (
+                      <option key={c} value={c}>{c.replace(/__/g, '.')}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {/* Ranked Pivot Bars & Table */}
+              <div className="space-y-2 max-h-[340px] overflow-y-auto pr-1">
+                {pivotAnalysis.rows.slice(0, 40).map((r) => {
+                  const pct = Math.min(100, Math.round((Math.abs(r.value) / pivotAnalysis.maxVal) * 100));
+                  return (
+                    <div key={r.group} className="grid grid-cols-12 items-center gap-2 text-xs font-mono">
+                      <div className="col-span-4 truncate text-foreground" title={r.group}>
+                        {r.group}
+                      </div>
+                      <div className="col-span-5 h-5 bg-muted/40 rounded overflow-hidden">
+                        <div className="h-full bg-emerald-500/80 rounded" style={{ width: `${pct}%` }} />
+                      </div>
+                      <div className="col-span-3 text-right text-foreground">
+                        {r.value.toLocaleString()} <span className="text-[10px] text-muted-foreground">({r.count})</span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ) : reportMode === 'master_detail' ? (
             <div className="divide-y divide-border/50 max-h-[420px] overflow-y-auto">
               {masterDetailGroups.map((grp) => {
                 const open = expandedMasterKeys[grp.key] ?? true;
