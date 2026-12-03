@@ -3,8 +3,11 @@ import {
   BarChart3,
   ChevronDown,
   ChevronRight,
+  Columns3,
   Download,
+  EyeOff,
   FileSpreadsheet,
+  Filter,
   GitMerge,
   KeyRound,
   Link2,
@@ -15,6 +18,7 @@ import {
   Sparkles,
   Table2,
   Trash2,
+  Wand2,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -43,12 +47,45 @@ interface RelationalReportBuilderProps {
 
 interface CustomJoinSpec {
   id: string;
+  fromAlias?: string;
+  fromTable?: string;
   targetTable: string;
   joinType: 'LEFT' | 'INNER';
   rootCol: string;
   targetCol: string;
   returnCols: string[];
 }
+
+const isSensitiveColName = (name: string): boolean =>
+  /^(password|password_?hash|hashed_?password|pos_?pin|pin|secret|token|salt|refresh_?token|access_?token|api_?key)$/i.test(
+    name
+  );
+
+const NOISY_MATCH_COLS = new Set([
+  'id',
+  'created_at',
+  'createdat',
+  'updated_at',
+  'updatedat',
+  'deleted_at',
+  'deletedat',
+  'status',
+  'name',
+  'type',
+  'description',
+  'action',
+  'module',
+  'entity',
+  'metadata',
+  'external_id',
+  'externalid',
+  'is_active',
+  'isactive',
+  'is_system',
+  'issystem',
+  'is_allowed',
+  'isallowed',
+]);
 
 export const RelationalReportBuilder: React.FC<RelationalReportBuilderProps> = ({
   serverId,
@@ -65,11 +102,24 @@ export const RelationalReportBuilder: React.FC<RelationalReportBuilderProps> = (
   const [selectedParentEdges, setSelectedParentEdges] = useState<string[]>([]);
   const [customJoins, setCustomJoins] = useState<CustomJoinSpec[]>([]);
   const [showAddJoin, setShowAddJoin] = useState<boolean>(false);
+  const [draftFromAlias, setDraftFromAlias] = useState<string>('r');
   const [draftJoinTable, setDraftJoinTable] = useState<string>('');
   const [draftJoinType, setDraftJoinType] = useState<'LEFT' | 'INNER'>('LEFT');
   const [draftRootCol, setDraftRootCol] = useState<string>('');
   const [draftTargetCol, setDraftTargetCol] = useState<string>('');
   const [draftReturnCols, setDraftReturnCols] = useState<string[]>([]);
+
+  // Root & Result Column Visibility (Show / Hide)
+  const [selectedRootCols, setSelectedRootCols] = useState<string[] | null>(null);
+  const [showRootColPicker, setShowRootColPicker] = useState<boolean>(false);
+  const [hiddenResultCols, setHiddenResultCols] = useState<Set<string>>(new Set());
+  const [showResultColMenu, setShowResultColMenu] = useState<boolean>(false);
+  const [resultColSearch, setResultColSearch] = useState<string>('');
+
+  // Quick Record Filter (e.g. User Postmortem by email / id)
+  const [filterCol, setFilterCol] = useState<string>('');
+  const [filterOp, setFilterOp] = useState<'=' | 'ILIKE' | '!='>('=');
+  const [filterVal, setFilterVal] = useState<string>('');
 
   const [reportMode, setReportMode] = useState<'joined' | 'master_detail' | 'summary'>('joined');
   const [outputTab, setOutputTab] = useState<'table' | 'analytics'>('table');
@@ -108,19 +158,59 @@ export const RelationalReportBuilder: React.FC<RelationalReportBuilderProps> = (
     }
   }, [erd, rootTable]);
 
-  // Child tables referencing rootTable (e.g., sales_items -> sales)
+  // Merge formal DB Foreign Keys + Inferred/Virtual Foreign Keys (*Id / *_id -> Table.id)
+  const allEdges = useMemo<DatabaseErdEdge[]>(() => {
+    if (!erd) return [];
+    const seen = new Set(
+      erd.edges.map((e) => `${e.from_table}.${e.from_column}->${e.to_table}.${e.to_column}`)
+    );
+    const merged: DatabaseErdEdge[] = [...erd.edges];
+
+    for (const fromTbl of erd.tables) {
+      for (const col of fromTbl.columns) {
+        const lower = col.name.toLowerCase();
+        for (const toTbl of erd.tables) {
+          if (toTbl.name === fromTbl.name) continue;
+          const tblLow = toTbl.name.toLowerCase();
+          const singular = tblLow.endsWith('s') ? tblLow.slice(0, -1) : tblLow;
+          const isIdMatch =
+            lower === `${tblLow}_id` ||
+            lower === `${singular}_id` ||
+            lower === `${tblLow}id` ||
+            lower === `${singular}id`;
+          if (!isIdMatch) continue;
+          const pk = toTbl.columns.find((c) => c.is_primary_key || c.name.toLowerCase() === 'id');
+          if (!pk) continue;
+          const key = `${fromTbl.name}.${col.name}->${toTbl.name}.${pk.name}`;
+          if (!seen.has(key)) {
+            seen.add(key);
+            merged.push({
+              from_table: fromTbl.name,
+              from_column: col.name,
+              to_table: toTbl.name,
+              to_column: pk.name,
+              constraint_name: '__inferred__',
+            });
+          }
+        }
+      }
+    }
+    return merged;
+  }, [erd]);
+
+  // Child tables referencing rootTable (e.g., sales_items -> sales, ActivityLog -> User)
   const childEdges = useMemo(() => {
-    if (!erd || !rootTable) return [];
-    return erd.edges.filter((e) => e.to_table === rootTable);
-  }, [erd, rootTable]);
+    if (!rootTable) return [];
+    return allEdges.filter((e) => e.to_table === rootTable);
+  }, [allEdges, rootTable]);
 
-  // Parent lookup tables referenced by rootTable (e.g., sales.customer_id -> customers)
+  // Parent lookup tables referenced by rootTable (e.g., User.roleId -> Role.id)
   const parentEdges = useMemo(() => {
-    if (!erd || !rootTable) return [];
-    return erd.edges.filter((e) => e.from_table === rootTable);
-  }, [erd, rootTable]);
+    if (!rootTable) return [];
+    return allEdges.filter((e) => e.from_table === rootTable);
+  }, [allEdges, rootTable]);
 
-  // Auto-suggest VLOOKUP / Name-Matched joins for tables without formal FKs
+  // Auto-suggest VLOOKUP / Name-Matched joins for remaining non-FK columns
   const suggestedVlookups = useMemo(() => {
     if (!erd || !rootTable) return [];
     const rootObj = erd.tables.find((t) => t.name === rootTable);
@@ -134,6 +224,7 @@ export const RelationalReportBuilder: React.FC<RelationalReportBuilderProps> = (
     const suggestions: { targetTable: string; rootCol: string; targetCol: string; returnCols: string[] }[] = [];
     for (const rc of rootObj.columns) {
       const lower = rc.name.toLowerCase();
+      if (NOISY_MATCH_COLS.has(lower)) continue;
       for (const tbl of erd.tables) {
         if (tbl.name === rootTable || existingTargets.has(tbl.name)) continue;
         const tblLow = tbl.name.toLowerCase();
@@ -143,15 +234,13 @@ export const RelationalReportBuilder: React.FC<RelationalReportBuilderProps> = (
           lower === `${singular}_id` ||
           lower === `${tblLow}id` ||
           lower === `${singular}id`;
-        const exactNonGeneric =
-          !['id', 'created_at', 'updated_at', 'deleted_at', 'status', 'name', 'type'].includes(lower) &&
-          tbl.columns.some((tc) => tc.name.toLowerCase() === lower);
+        const exactNonGeneric = tbl.columns.some((tc) => tc.name.toLowerCase() === lower);
 
         if (isIdMatch) {
           const pk = tbl.columns.find((c) => c.is_primary_key || c.name.toLowerCase() === 'id');
           if (pk) {
             const ret = tbl.columns
-              .filter((c) => c.name !== pk.name)
+              .filter((c) => c.name !== pk.name && !isSensitiveColName(c.name))
               .slice(0, 3)
               .map((c) => c.name);
             suggestions.push({ targetTable: tbl.name, rootCol: rc.name, targetCol: pk.name, returnCols: ret });
@@ -160,7 +249,7 @@ export const RelationalReportBuilder: React.FC<RelationalReportBuilderProps> = (
           const matchCol = tbl.columns.find((tc) => tc.name.toLowerCase() === lower);
           if (matchCol) {
             const ret = tbl.columns
-              .filter((c) => c.name !== matchCol.name)
+              .filter((c) => c.name !== matchCol.name && !isSensitiveColName(c.name))
               .slice(0, 3)
               .map((c) => c.name);
             suggestions.push({ targetTable: tbl.name, rootCol: rc.name, targetCol: matchCol.name, returnCols: ret });
@@ -179,7 +268,14 @@ export const RelationalReportBuilder: React.FC<RelationalReportBuilderProps> = (
     }
     setSelectedParentEdges([]);
     setCustomJoins([]);
+    setDraftFromAlias('r');
+    setHiddenResultCols(new Set());
+    setFilterCol('');
+    setFilterVal('');
     const tbl = erd?.tables.find((t) => t.name === rootTable);
+    setSelectedRootCols(
+      tbl ? tbl.columns.filter((c) => !isSensitiveColName(c.name)).map((c) => c.name) : null
+    );
     const dCol = tbl?.columns.find(
       (c) => /date|created|time|at$/i.test(c.name) || /date|time/i.test(c.data_type)
     );
@@ -204,6 +300,121 @@ export const RelationalReportBuilder: React.FC<RelationalReportBuilderProps> = (
       ? `\`${id.replace(/`/g, '``')}\``
       : `"${id.replace(/"/g, '""')}"`;
 
+  const availableJoinSources = useMemo(() => {
+    const sources: { alias: string; table: string }[] = [];
+    if (!rootTable) return sources;
+    sources.push({ alias: 'r', table: rootTable });
+    const activeParents = parentEdges.filter((e) => selectedParentEdges.includes(edgeKey(e)));
+    activeParents.forEach((e, idx) => {
+      sources.push({ alias: `p${idx + 1}`, table: e.to_table });
+    });
+    const activeChildren = childEdges.filter((e) => selectedChildEdges.includes(edgeKey(e)));
+    activeChildren.forEach((e, idx) => {
+      sources.push({ alias: `c${idx + 1}`, table: e.from_table });
+    });
+    customJoins.forEach((cj, idx) => {
+      sources.push({ alias: `v${idx + 1}`, table: cj.targetTable });
+    });
+    return sources;
+  }, [rootTable, parentEdges, selectedParentEdges, childEdges, selectedChildEdges, customJoins]);
+
+  const handleAutoLinkAll = () => {
+    if (!erd || !rootTable) return;
+    const pKeys = parentEdges.map(edgeKey);
+    const cKeys = childEdges.map(edgeKey);
+    setSelectedParentEdges(pKeys);
+    setSelectedChildEdges(cKeys);
+
+    const chained: CustomJoinSpec[] = [];
+    const visitedTables = new Set<string>([
+      rootTable,
+      ...parentEdges.map((e) => e.to_table),
+      ...childEdges.map((e) => e.from_table),
+    ]);
+
+    // 2-hop from selected Parents (e.g. User -> Role -> RolePermission -> Permission)
+    parentEdges.forEach((pe, pIdx) => {
+      const pAlias = `p${pIdx + 1}`;
+      // Junction / child tables pointing to this parent (e.g. RolePermission.roleId -> Role.id)
+      const pChildren = allEdges.filter(
+        (e) => e.to_table === pe.to_table && !visitedTables.has(e.from_table)
+      );
+      pChildren.forEach((jc) => {
+        const jcTbl = erd.tables.find((t) => t.name === jc.from_table);
+        if (!jcTbl) return;
+        visitedTables.add(jc.from_table);
+        const jcAlias = `v${chained.length + 1}`;
+        const jcRet = jcTbl.columns
+          .filter((c) => c.name !== jc.from_column && !isSensitiveColName(c.name))
+          .slice(0, 4)
+          .map((c) => c.name);
+        chained.push({
+          id: `auto-${Date.now()}-${chained.length}`,
+          fromAlias: pAlias,
+          fromTable: pe.to_table,
+          targetTable: jc.from_table,
+          joinType: 'LEFT',
+          rootCol: jc.to_column,
+          targetCol: jc.from_column,
+          returnCols: jcRet,
+        });
+        // Follow outgoing FK from junction (e.g. RolePermission.permissionId -> Permission.id)
+        const jcParents = allEdges.filter(
+          (e) => e.from_table === jc.from_table && e.to_table !== pe.to_table
+        );
+        jcParents.forEach((jp) => {
+          const jpTbl = erd.tables.find((t) => t.name === jp.to_table);
+          if (!jpTbl) return;
+          const jpRet = jpTbl.columns
+            .filter((c) => c.name !== jp.to_column && !isSensitiveColName(c.name))
+            .slice(0, 4)
+            .map((c) => c.name);
+          chained.push({
+            id: `auto-${Date.now()}-${chained.length}`,
+            fromAlias: jcAlias,
+            fromTable: jc.from_table,
+            targetTable: jp.to_table,
+            joinType: 'LEFT',
+            rootCol: jp.from_column,
+            targetCol: jp.to_column,
+            returnCols: jpRet,
+          });
+        });
+      });
+    });
+
+    // 2-hop from selected Children (e.g. User -> UserPermission -> Permission)
+    childEdges.forEach((ce, cIdx) => {
+      const cAlias = `c${cIdx + 1}`;
+      const cParents = allEdges.filter(
+        (e) => e.from_table === ce.from_table && e.to_table !== rootTable
+      );
+      cParents.forEach((cp) => {
+        const cpTbl = erd.tables.find((t) => t.name === cp.to_table);
+        if (!cpTbl) return;
+        const cpRet = cpTbl.columns
+          .filter((c) => c.name !== cp.to_column && !isSensitiveColName(c.name))
+          .slice(0, 4)
+          .map((c) => c.name);
+        chained.push({
+          id: `auto-${Date.now()}-${chained.length}`,
+          fromAlias: cAlias,
+          fromTable: ce.from_table,
+          targetTable: cp.to_table,
+          joinType: 'LEFT',
+          rootCol: cp.from_column,
+          targetCol: cp.to_column,
+          returnCols: cpRet,
+        });
+      });
+    });
+
+    setCustomJoins(chained);
+    toast.success(
+      `Auto-linked ${pKeys.length} parent(s), ${cKeys.length} child table(s), and ${chained.length} multi-hop join(s)`
+    );
+  };
+
   const generatedSql = useMemo(() => {
     if (!erd || !rootTable) return '';
     const rootTblObj = erd.tables.find((t) => t.name === rootTable);
@@ -222,8 +433,20 @@ export const RelationalReportBuilder: React.FC<RelationalReportBuilderProps> = (
     const numericAggCols: string[] = [];
 
     if (reportMode === 'summary' && activeChildren.length > 0) {
-      const rootCols = rootTblObj.columns.slice(0, 6).map((c) => `r.${quoteIdent(c.name)}`);
+      const baseCols =
+        selectedRootCols && selectedRootCols.length > 0
+          ? rootTblObj.columns.filter((c) => selectedRootCols.includes(c.name))
+          : rootTblObj.columns;
+      const rootCols = baseCols.slice(0, 6).map((c) => `r.${quoteIdent(c.name)}`);
       selectCols.push(...rootCols);
+    } else if (
+      selectedRootCols &&
+      selectedRootCols.length > 0 &&
+      selectedRootCols.length < rootTblObj.columns.length
+    ) {
+      for (const colName of selectedRootCols) {
+        selectCols.push(`r.${quoteIdent(colName)}`);
+      }
     } else {
       selectCols.push(`r.*`);
     }
@@ -246,27 +469,6 @@ export const RelationalReportBuilder: React.FC<RelationalReportBuilderProps> = (
         selectCols.push(
           `${alias}.${quoteIdent(labelCol.name)} AS ${quoteIdent(`${e.to_table}_${labelCol.name}`)}`
         );
-      }
-    });
-
-    // Custom No-Code VLOOKUP / Unique-Key Joins
-    customJoins.forEach((cj, idx) => {
-      const alias = `v${idx + 1}`;
-      const vTbl = erd.tables.find((t) => t.name === cj.targetTable);
-      const vQual =
-        engine === 'postgres' && vTbl?.schema && vTbl.schema !== 'public'
-          ? `${quoteIdent(vTbl.schema)}.${quoteIdent(cj.targetTable)}`
-          : quoteIdent(cj.targetTable);
-      joins.push(
-        `${cj.joinType} JOIN ${vQual} ${alias} ON ${alias}.${quoteIdent(cj.targetCol)} = r.${quoteIdent(cj.rootCol)}`
-      );
-      if (reportMode !== 'summary') {
-        const ret = cj.returnCols.length > 0 ? cj.returnCols : (vTbl?.columns.slice(0, 3).map((c) => c.name) || []);
-        for (const rc of ret) {
-          selectCols.push(
-            `${alias}.${quoteIdent(rc)} AS ${quoteIdent(`${cj.targetTable}__${rc}`)}`
-          );
-        }
       }
     });
 
@@ -297,7 +499,7 @@ export const RelationalReportBuilder: React.FC<RelationalReportBuilderProps> = (
         }
       } else {
         const childCols = (cTbl?.columns || [])
-          .filter((c) => c.name !== e.from_column)
+          .filter((c) => c.name !== e.from_column && !isSensitiveColName(c.name))
           .slice(0, 8);
         for (const cc of childCols) {
           selectCols.push(
@@ -307,7 +509,45 @@ export const RelationalReportBuilder: React.FC<RelationalReportBuilderProps> = (
       }
     });
 
+    // Custom No-Code VLOOKUP / Multi-Hop Joins (can reference r, p1.., c1.., or earlier v1..)
+    customJoins.forEach((cj, idx) => {
+      const alias = `v${idx + 1}`;
+      const srcAlias = cj.fromAlias || 'r';
+      const vTbl = erd.tables.find((t) => t.name === cj.targetTable);
+      const vQual =
+        engine === 'postgres' && vTbl?.schema && vTbl.schema !== 'public'
+          ? `${quoteIdent(vTbl.schema)}.${quoteIdent(cj.targetTable)}`
+          : quoteIdent(cj.targetTable);
+      joins.push(
+        `${cj.joinType} JOIN ${vQual} ${alias} ON ${alias}.${quoteIdent(cj.targetCol)} = ${srcAlias}.${quoteIdent(cj.rootCol)}`
+      );
+      if (reportMode !== 'summary') {
+        const ret =
+          cj.returnCols.length > 0
+            ? cj.returnCols
+            : (vTbl?.columns.filter((c) => !isSensitiveColName(c.name)).slice(0, 4).map((c) => c.name) || []);
+        for (const rc of ret) {
+          selectCols.push(
+            `${alias}.${quoteIdent(rc)} AS ${quoteIdent(`${cj.targetTable}__${rc}`)}`
+          );
+        }
+      }
+    });
+
     const whereParts: string[] = [];
+    if (filterCol && filterVal.trim()) {
+      const esc = filterVal.trim().replace(/'/g, "''");
+      if (filterOp === 'ILIKE') {
+        const pattern = esc.includes('%') ? esc : `%${esc}%`;
+        if (engine === 'postgres') {
+          whereParts.push(`CAST(r.${quoteIdent(filterCol)} AS TEXT) ILIKE '${pattern}'`);
+        } else {
+          whereParts.push(`CAST(r.${quoteIdent(filterCol)} AS CHAR) LIKE '${pattern}'`);
+        }
+      } else {
+        whereParts.push(`r.${quoteIdent(filterCol)} ${filterOp} '${esc}'`);
+      }
+    }
     if (dateCol && dateFrom.trim()) {
       whereParts.push(`r.${quoteIdent(dateCol)} >= '${dateFrom.trim().replace(/'/g, "''")}'`);
     }
@@ -322,7 +562,11 @@ export const RelationalReportBuilder: React.FC<RelationalReportBuilderProps> = (
     const whereSql = whereParts.length > 0 ? `\nWHERE ${whereParts.join(' AND ')}` : '';
     const groupSql =
       reportMode === 'summary' && activeChildren.length > 0
-        ? `\nGROUP BY ${rootTblObj.columns
+        ? `\nGROUP BY ${(
+            selectedRootCols && selectedRootCols.length > 0
+              ? rootTblObj.columns.filter((c) => selectedRootCols.includes(c.name))
+              : rootTblObj.columns
+          )
             .slice(0, 6)
             .map((c) => `r.${quoteIdent(c.name)}`)
             .join(', ')}`
@@ -331,7 +575,25 @@ export const RelationalReportBuilder: React.FC<RelationalReportBuilderProps> = (
     return `SELECT ${allSelect.join(', ')}\nFROM ${rootQual} r${
       joins.length > 0 ? `\n${joins.join('\n')}` : ''
     }${whereSql}${groupSql}\nLIMIT ${Math.max(1, Math.min(1000, limit || 200))};`;
-  }, [erd, rootTable, childEdges, parentEdges, selectedChildEdges, selectedParentEdges, customJoins, reportMode, dateCol, dateFrom, dateTo, limit, engine]);
+  }, [
+    erd,
+    rootTable,
+    childEdges,
+    parentEdges,
+    selectedChildEdges,
+    selectedParentEdges,
+    customJoins,
+    selectedRootCols,
+    reportMode,
+    dateCol,
+    dateFrom,
+    dateTo,
+    filterCol,
+    filterOp,
+    filterVal,
+    limit,
+    engine,
+  ]);
 
   const runReport = async () => {
     if (!generatedSql) return;
@@ -439,13 +701,18 @@ export const RelationalReportBuilder: React.FC<RelationalReportBuilderProps> = (
     };
   }, [reportResult, groupByCol, dateBucket, metricCol, aggFn]);
 
+  const visibleResultColumns = useMemo(() => {
+    if (!reportResult) return [];
+    return reportResult.columns.filter((c) => !hiddenResultCols.has(c));
+  }, [reportResult, hiddenResultCols]);
+
   const masterDetailGroups = useMemo(() => {
     if (!reportResult || !erd || !rootTable) return [];
     const rootTblObj = erd.tables.find((t) => t.name === rootTable);
     const pkCol = rootTblObj?.columns.find((c) => c.is_primary_key)?.name || reportResult.columns[0];
     const map = new Map<string, { master: Record<string, any>; children: Record<string, any>[] }>();
-    const childCols = reportResult.columns.filter((c) => c.includes('__'));
-    const masterCols = reportResult.columns.filter((c) => !c.includes('__'));
+    const childCols = visibleResultColumns.filter((c) => c.includes('__'));
+    const masterCols = visibleResultColumns.filter((c) => !c.includes('__'));
 
     for (const row of reportResult.rows) {
       const key = String(row[pkCol] ?? JSON.stringify(row));
@@ -461,7 +728,7 @@ export const RelationalReportBuilder: React.FC<RelationalReportBuilderProps> = (
       }
     }
     return Array.from(map.entries()).map(([key, val]) => ({ key, ...val, masterCols, childCols }));
-  }, [reportResult, erd, rootTable]);
+  }, [reportResult, erd, rootTable, visibleResultColumns]);
 
   if (loadingErd) {
     return (
@@ -502,10 +769,23 @@ export const RelationalReportBuilder: React.FC<RelationalReportBuilderProps> = (
               Pick a parent table (e.g. <code className="text-sky-400">sales</code>), include FK child items or VLOOKUP tables, and analyze with Pivot / Group-By in clicks.
             </p>
           </div>
-          <Button size="sm" variant="outline" onClick={onLoadErd} className="h-7 text-xs gap-1.5">
-            <RefreshCw className="w-3 h-3" />
-            Refresh Constraints
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={handleAutoLinkAll}
+              className="h-7 text-xs gap-1.5 border-indigo-500/40 text-indigo-300 hover:bg-indigo-500/15"
+              title="Auto-discover and join all direct parents, child tables, and 2-hop junction tables"
+            >
+              <Wand2 className="w-3 h-3" />
+              Auto-Link Related (1 &amp; 2-Hop)
+            </Button>
+            <Button size="sm" variant="outline" onClick={onLoadErd} className="h-7 text-xs gap-1.5">
+              <RefreshCw className="w-3 h-3" />
+              Refresh Constraints
+            </Button>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
@@ -517,10 +797,10 @@ export const RelationalReportBuilder: React.FC<RelationalReportBuilderProps> = (
               className="mt-1 w-full h-8 rounded-md border border-input bg-background px-2.5 text-xs font-mono text-foreground"
             >
               {erd.tables.map((t) => {
-                const cCount = erd.edges.filter((e) => e.to_table === t.name).length;
+                const cCount = allEdges.filter((e) => e.to_table === t.name).length;
                 return (
                   <option key={`${t.schema}.${t.name}`} value={t.name}>
-                    {t.name} {cCount > 0 ? `(${cCount} child FK)` : ''}
+                    {t.name} {cCount > 0 ? `(${cCount} child)` : ''}
                   </option>
                 );
               })}
@@ -588,6 +868,123 @@ export const RelationalReportBuilder: React.FC<RelationalReportBuilderProps> = (
           </div>
         </div>
 
+        {/* Quick Record Filter + Root Columns (Show / Hide) */}
+        <div className="rounded-lg border border-border/70 bg-background/40 p-2.5 space-y-2 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] font-medium text-muted-foreground flex items-center gap-1">
+                <Filter className="w-3 h-3 text-amber-400" />
+                Record Filter:
+              </span>
+              <select
+                value={filterCol}
+                onChange={(e) => setFilterCol(e.target.value)}
+                className="h-7 rounded border border-input bg-background px-1.5 text-[11px] font-mono"
+              >
+                <option value="">All Records</option>
+                {(rootTblObj?.columns || []).map((c) => (
+                  <option key={c.name} value={c.name}>{c.name}</option>
+                ))}
+              </select>
+              {filterCol && (
+                <>
+                  <select
+                    value={filterOp}
+                    onChange={(e) => setFilterOp(e.target.value as any)}
+                    className="h-7 rounded border border-input bg-background px-1.5 text-[11px] font-mono"
+                  >
+                    <option value="=">=</option>
+                    <option value="ILIKE">contains</option>
+                    <option value="!=">!=</option>
+                  </select>
+                  <Input
+                    value={filterVal}
+                    onChange={(e) => setFilterVal(e.target.value)}
+                    placeholder={`Filter ${filterCol}...`}
+                    className="h-7 w-44 text-[11px] font-mono bg-background"
+                  />
+                </>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  if (!rootTblObj) return;
+                  setSelectedRootCols(
+                    rootTblObj.columns.filter((c) => !isSensitiveColName(c.name)).map((c) => c.name)
+                  );
+                }}
+                className="h-7 text-[11px] gap-1 px-2"
+                title="Hide password, pin, secret, token columns"
+              >
+                <EyeOff className="w-3 h-3 text-amber-400" />
+                Hide Sensitive
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => setShowRootColPicker((v) => !v)}
+                className="h-7 text-[11px] gap-1 px-2"
+              >
+                <Columns3 className="w-3 h-3 text-sky-400" />
+                Root Columns ({selectedRootCols ? selectedRootCols.length : (rootTblObj?.columns.length || 0)}/{rootTblObj?.columns.length || 0})
+              </Button>
+            </div>
+          </div>
+
+          {showRootColPicker && rootTblObj && (
+            <div className="pt-2 border-t border-border/50 space-y-2">
+              <div className="flex items-center gap-2 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setSelectedRootCols(rootTblObj.columns.map((c) => c.name))}
+                  className="text-sky-400 hover:underline"
+                >
+                  Show All
+                </button>
+                <span className="text-border">•</span>
+                <button
+                  type="button"
+                  onClick={() => setSelectedRootCols(rootTblObj.columns[0] ? [rootTblObj.columns[0].name] : [])}
+                  className="text-muted-foreground hover:text-foreground hover:underline"
+                >
+                  ID Only
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto">
+                {rootTblObj.columns.map((col) => {
+                  const checked = selectedRootCols ? selectedRootCols.includes(col.name) : true;
+                  return (
+                    <button
+                      key={col.name}
+                      type="button"
+                      onClick={() => {
+                        const base = selectedRootCols ?? rootTblObj.columns.map((c) => c.name);
+                        setSelectedRootCols(
+                          checked ? base.filter((x) => x !== col.name) : [...base, col.name]
+                        );
+                      }}
+                      className={`px-2 py-0.5 rounded border text-[11px] font-mono transition-colors ${
+                        checked
+                          ? 'border-sky-500/50 bg-sky-500/15 text-sky-200'
+                          : 'border-border bg-background text-muted-foreground opacity-60'
+                      }`}
+                    >
+                      {checked ? '✓ ' : '✕ '}
+                      {col.name}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+
         {/* Discovered FK Relationships */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
           <div className="rounded-lg border border-border/70 bg-background/50 p-3 space-y-2">
@@ -619,6 +1016,9 @@ export const RelationalReportBuilder: React.FC<RelationalReportBuilderProps> = (
                     >
                       {active ? '✓ ' : '+ '}
                       {e.from_table} ({e.from_column} → {e.to_column})
+                      {e.constraint_name === '__inferred__' && (
+                        <span className="ml-1 text-[9px] px-1 rounded bg-emerald-500/20 text-emerald-300">auto</span>
+                      )}
                     </button>
                   );
                 })}
@@ -655,6 +1055,9 @@ export const RelationalReportBuilder: React.FC<RelationalReportBuilderProps> = (
                     >
                       {active ? '✓ ' : '+ '}
                       {e.to_table} ({e.from_column} → {e.to_column})
+                      {e.constraint_name === '__inferred__' && (
+                        <span className="ml-1 text-[9px] px-1 rounded bg-sky-500/20 text-sky-300">auto</span>
+                      )}
                     </button>
                   );
                 })}
@@ -718,7 +1121,7 @@ export const RelationalReportBuilder: React.FC<RelationalReportBuilderProps> = (
                   className="inline-flex items-center gap-1.5 px-2 py-1 rounded border border-indigo-500/50 bg-indigo-500/15 text-[11px] font-mono text-indigo-200"
                 >
                   <span>
-                    {cj.joinType} JOIN {cj.targetTable} ON {cj.rootCol} = {cj.targetCol}
+                    {cj.joinType} JOIN {cj.targetTable} ON {cj.fromTable || rootTable}.{cj.rootCol} = {cj.targetTable}.{cj.targetCol}
                   </span>
                   <button
                     type="button"
@@ -732,8 +1135,31 @@ export const RelationalReportBuilder: React.FC<RelationalReportBuilderProps> = (
             </div>
           )}
 
-          {showAddJoin && (
-            <div className="grid grid-cols-1 sm:grid-cols-5 gap-2 pt-2 border-t border-border/50 items-end">
+          {showAddJoin && (() => {
+            const fromSrc = availableJoinSources.find((s) => s.alias === draftFromAlias) || availableJoinSources[0];
+            const fromTblObj = erd.tables.find((t) => t.name === fromSrc?.table);
+            return (
+            <div className="grid grid-cols-1 sm:grid-cols-6 gap-2 pt-2 border-t border-border/50 items-end">
+              <div>
+                <label className="text-[10px] text-muted-foreground">From Table</label>
+                <select
+                  value={fromSrc?.alias || 'r'}
+                  onChange={(e) => {
+                    const al = e.target.value;
+                    setDraftFromAlias(al);
+                    const src = availableJoinSources.find((s) => s.alias === al);
+                    const tbl = erd.tables.find((t) => t.name === src?.table);
+                    setDraftRootCol(tbl?.columns[0]?.name || '');
+                  }}
+                  className="mt-1 w-full h-7 rounded border border-border bg-background px-1.5 text-[11px] font-mono"
+                >
+                  {availableJoinSources.map((s) => (
+                    <option key={s.alias} value={s.alias}>
+                      {s.table} ({s.alias})
+                    </option>
+                  ))}
+                </select>
+              </div>
               <div>
                 <label className="text-[10px] text-muted-foreground">Lookup Table</label>
                 <select
@@ -743,7 +1169,9 @@ export const RelationalReportBuilder: React.FC<RelationalReportBuilderProps> = (
                     setDraftJoinTable(tName);
                     const tObj = erd.tables.find((t) => t.name === tName);
                     setDraftTargetCol(tObj?.columns[0]?.name || '');
-                    setDraftReturnCols(tObj?.columns.slice(0, 3).map((c) => c.name) || []);
+                    setDraftReturnCols(
+                      tObj?.columns.filter((c) => !isSensitiveColName(c.name)).slice(0, 4).map((c) => c.name) || []
+                    );
                   }}
                   className="mt-1 w-full h-7 rounded border border-border bg-background px-1.5 text-[11px] font-mono"
                 >
@@ -755,13 +1183,13 @@ export const RelationalReportBuilder: React.FC<RelationalReportBuilderProps> = (
                 </select>
               </div>
               <div>
-                <label className="text-[10px] text-muted-foreground">My Column ({rootTable})</label>
+                <label className="text-[10px] text-muted-foreground">From Col ({fromSrc?.table || rootTable})</label>
                 <select
                   value={draftRootCol}
                   onChange={(e) => setDraftRootCol(e.target.value)}
                   className="mt-1 w-full h-7 rounded border border-border bg-background px-1.5 text-[11px] font-mono"
                 >
-                  {(rootTblObj?.columns || []).map((c) => (
+                  {(fromTblObj?.columns || []).map((c) => (
                     <option key={c.name} value={c.name}>{c.name}</option>
                   ))}
                 </select>
@@ -798,6 +1226,8 @@ export const RelationalReportBuilder: React.FC<RelationalReportBuilderProps> = (
                     ...prev,
                     {
                       id: `cj-${Date.now()}`,
+                      fromAlias: fromSrc?.alias || 'r',
+                      fromTable: fromSrc?.table || rootTable,
                       targetTable: draftJoinTable,
                       joinType: draftJoinType,
                       rootCol: draftRootCol,
@@ -812,7 +1242,8 @@ export const RelationalReportBuilder: React.FC<RelationalReportBuilderProps> = (
                 Add Join
               </Button>
             </div>
-          )}
+            );
+          })()}
         </div>
 
         {/* Generated SQL & Action Buttons */}
@@ -892,7 +1323,82 @@ export const RelationalReportBuilder: React.FC<RelationalReportBuilderProps> = (
               </Badge>
             </div>
             {reportResult.rows.length > 0 && (
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-1.5 relative">
+                <div className="relative">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setShowResultColMenu((v) => !v)}
+                    className="h-7 text-xs gap-1"
+                  >
+                    <Columns3 className="w-3 h-3 text-sky-400" />
+                    Cols ({visibleResultColumns.length}/{reportResult.columns.length})
+                  </Button>
+                  {showResultColMenu && (
+                    <div className="absolute right-0 mt-1 w-64 rounded-lg border border-border bg-popover p-2 shadow-xl z-30 space-y-2 text-xs">
+                      <Input
+                        value={resultColSearch}
+                        onChange={(e) => setResultColSearch(e.target.value)}
+                        placeholder="Filter columns..."
+                        className="h-7 text-[11px] font-mono bg-background"
+                      />
+                      <div className="flex items-center justify-between text-[11px] px-0.5">
+                        <button
+                          type="button"
+                          onClick={() => setHiddenResultCols(new Set())}
+                          className="text-sky-400 hover:underline"
+                        >
+                          Show All
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setHiddenResultCols(
+                              new Set(
+                                reportResult.columns.filter((c) => {
+                                  const leaf = c.includes('__') ? c.split('__').pop() || c : c;
+                                  return isSensitiveColName(leaf);
+                                })
+                              )
+                            )
+                          }
+                          className="text-amber-400 hover:underline"
+                        >
+                          Hide Sensitive
+                        </button>
+                      </div>
+                      <div className="max-h-52 overflow-y-auto space-y-1 pr-1">
+                        {reportResult.columns
+                          .filter((c) => c.toLowerCase().includes(resultColSearch.toLowerCase()))
+                          .map((c) => {
+                            const visible = !hiddenResultCols.has(c);
+                            return (
+                              <label
+                                key={c}
+                                className="flex items-center gap-2 px-1.5 py-1 rounded hover:bg-muted/40 cursor-pointer font-mono text-[11px]"
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={visible}
+                                  onChange={() => {
+                                    setHiddenResultCols((prev) => {
+                                      const next = new Set(prev);
+                                      if (next.has(c)) next.delete(c);
+                                      else next.add(c);
+                                      return next;
+                                    });
+                                  }}
+                                  className="rounded border-border"
+                                />
+                                <span className="truncate">{c.replace(/__/g, '.')}</span>
+                              </label>
+                            );
+                          })}
+                      </div>
+                    </div>
+                  )}
+                </div>
                 <Button
                   type="button"
                   size="sm"
@@ -906,10 +1412,16 @@ export const RelationalReportBuilder: React.FC<RelationalReportBuilderProps> = (
                         `${rootTable}_pivot`
                       );
                     } else {
+                      const colsToExport = visibleResultColumns;
+                      const filteredRows = reportResult.rows.map((r) => {
+                        const obj: Record<string, any> = {};
+                        colsToExport.forEach((c) => (obj[c] = r[c]));
+                        return obj;
+                      });
                       exportRowsToXlsx(
                         `${database}_${rootTable}_report_${Date.now()}.xlsx`,
-                        reportResult.columns,
-                        reportResult.rows,
+                        colsToExport,
+                        filteredRows,
                         rootTable
                       );
                     }
@@ -925,7 +1437,12 @@ export const RelationalReportBuilder: React.FC<RelationalReportBuilderProps> = (
                   size="sm"
                   variant="outline"
                   onClick={() => {
-                    const blob = new Blob([JSON.stringify(reportResult.rows, null, 2)], { type: 'application/json' });
+                    const filteredRows = reportResult.rows.map((r) => {
+                      const obj: Record<string, any> = {};
+                      visibleResultColumns.forEach((c) => (obj[c] = r[c]));
+                      return obj;
+                    });
+                    const blob = new Blob([JSON.stringify(filteredRows, null, 2)], { type: 'application/json' });
                     const url = URL.createObjectURL(blob);
                     const a = document.createElement('a');
                     a.href = url;
@@ -1098,7 +1615,7 @@ export const RelationalReportBuilder: React.FC<RelationalReportBuilderProps> = (
               <table className="w-full text-left text-xs border-collapse">
                 <thead className="bg-card sticky top-0 z-10 border-b border-border">
                   <tr>
-                    {reportResult.columns.map((c) => (
+                    {visibleResultColumns.map((c) => (
                       <th key={c} className="py-2 px-3 font-semibold text-foreground border-r border-border/50 whitespace-nowrap">
                         {c.replace(/__/g, '.')}
                       </th>
@@ -1108,7 +1625,7 @@ export const RelationalReportBuilder: React.FC<RelationalReportBuilderProps> = (
                 <tbody className="divide-y divide-border/40 font-mono text-[11px]">
                   {reportResult.rows.map((r, ri) => (
                     <tr key={ri} className="hover:bg-muted/30">
-                      {reportResult.columns.map((c) => (
+                      {visibleResultColumns.map((c) => (
                         <td key={c} className="py-1.5 px-3 border-r border-border/40 max-w-xs truncate whitespace-nowrap">
                           {r[c] === null || r[c] === undefined ? (
                             <span className="text-muted-foreground/40 italic">NULL</span>

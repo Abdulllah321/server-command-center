@@ -4,7 +4,19 @@ All notable changes to **Server Command Center** are documented here. Individual
 
 ---
 
-## [v1.5.3](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.5.3) — 2026-12-02
+## [v1.5.4](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.5.4) — 2026-12-03
+*Full notes: [v1.5.4.md](./v1.5.4.md)*
+
+Inferred FK Auto-Discovery, 1-Click Multi-Hop Postmortem Joins & Show/Hide Column Controls: Automatically discovers ORM/Prisma relationships (*Id -> Table.id) without formal SQL foreign keys, chains 1-hop & 2-hop joins (e.g. User -> Role -> RolePermission -> Permission + ActivityLog) in one click, and lets you hide/show columns (including Hide Sensitive) in both SQL generation and Excel/JSON results.
+
+### Highlights
+- Inferred Foreign-Key Discovery: Automatically detects `*Id` / `*_id` links (e.g. `ActivityLog.userId -> User.id`, `User.roleId -> Role.id`, `RolePermission.permissionId -> Permission.id`) even when no formal DB `FOREIGN KEY` exists, and removes noisy `createdAt`/`updatedAt` VLOOKUP suggestions.
+- 1-Click Auto-Link Related (1 & 2-Hop) + Chained Joins: Wire direct parents, child tables, and 2-hop junction tables in one click—or chain custom joins from any already-joined table alias (`p1`, `c1`, `v1`).
+- Show / Hide Columns & Quick Record Filter: Toggle individual Root Columns or Result `Cols (X/Y)` (with a 1-click `Hide Sensitive` preset for `password`, `posPin`, `token`, `secret`), filter a specific record (e.g. `email = ...`), and export only visible columns to Excel (`.xlsx`) & JSON.
+
+---
+
+## [v1.5.3](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.5.3) — 2026-12-03
 *Full notes: [v1.5.3.md](./v1.5.3.md)*
 
 In-Place Editing for Running Backup Cron Schedules: Edit any active or paused server backup cron job directly from Server Backups or Fleet Backup Orchestrator—updating cron timing, timezone, database target, dump format, retention, and cloud sync settings atomically while preserving Keychain DB credentials.
