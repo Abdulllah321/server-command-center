@@ -114,7 +114,8 @@ export const NotificationCenterDropdown: React.FC = () => {
           icon: <AlertTriangle className="h-4 w-4 text-amber-500" />,
           action: {
             label: 'Inspect',
-            onClick: () => navigate(`/servers/${newAlert.server_id}?tab=alerts`),
+            onClick: () =>
+              navigate(newAlert.server_id ? `/server/${newAlert.server_id}?tab=alerts` : '/activity'),
           },
           duration: 7000,
         });
@@ -329,7 +330,7 @@ export const NotificationCenterDropdown: React.FC = () => {
                   key={alert.id}
                   onClick={() => {
                     setIsOpen(false);
-                    navigate(`/servers/${alert.server_id}?tab=alerts`);
+                    navigate(alert.server_id ? `/server/${alert.server_id}?tab=alerts` : '/activity');
                   }}
                   className="p-3 hover:bg-muted/50 cursor-pointer transition-colors space-y-1 group"
                 >

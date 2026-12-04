@@ -1,4 +1,4 @@
-import { BrowserRouter, Routes, Route } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AppShell } from './app/layout/AppShell';
 import { Dashboard } from './app/routes/Dashboard';
 import { ServerDetail } from './app/routes/ServerDetail';
@@ -65,7 +65,9 @@ function App() {
                   </ErrorBoundary>
                 } 
               />
+              <Route path="*" element={<Navigate to="/" replace />} />
             </Route>
+            <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </ConfirmationProvider>
       </BrowserRouter>

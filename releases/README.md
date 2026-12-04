@@ -3,14 +3,15 @@
 All versioned releases, release notes, and changelogs for **Server Command Center** (Powered by [Falah Tech](https://falah-tech.com)).
 
 - **Full Consolidated Changelog**: [CHANGELOG.md](./CHANGELOG.md)
-- **Latest Release**: [v1.5.4](./v1.5.4.md) (2026-12-03)
+- **Latest Release**: [v1.5.5](./v1.5.5.md) (2026-12-04)
 - **GitHub Releases**: https://github.com/Abdulllah321/server-command-center/releases
 
 ## All Releases
 
 | Version | Date | Summary | Notes | GitHub |
 | :--- | :--- | :--- | :--- | :--- |
-| `v1.5.4` **(Latest)** | 2026-12-03 | Inferred FK Auto-Discovery, 1-Click Multi-Hop Postmortem Joins & Show/Hide Column Controls: Automatically discovers ORM/Prisma relationships... | [v1.5.4.md](./v1.5.4.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.5.4) |
+| `v1.5.5` **(Latest)** | 2026-12-04 | Fix Blank Screen When Clicking Notifications: Corrected the notification & toast Inspect route from `/servers/:id` to `/server/:id?tab=alert... | [v1.5.5.md](./v1.5.5.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.5.5) |
+| `v1.5.4` | 2026-12-03 | Inferred FK Auto-Discovery, 1-Click Multi-Hop Postmortem Joins & Show/Hide Column Controls: Automatically discovers ORM/Prisma relationships... | [v1.5.4.md](./v1.5.4.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.5.4) |
 | `v1.5.3` | 2026-12-03 | In-Place Editing for Running Backup Cron Schedules: Edit any active or paused server backup cron job directly from Server Backups or Fleet B... | [v1.5.3.md](./v1.5.3.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.5.3) |
 | `v1.5.2` | 2026-12-02 | No-Code VLOOKUP Join Builder & Instant Pivot / KPI Data Analytics: Auto-suggests and builds VLOOKUP / Unique-Key joins without SQL, and adds... | [v1.5.2.md](./v1.5.2.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.5.2) |
 | `v1.5.1` | 2026-12-02 | Excel-Grade Grid Navigation, Double-Click Inline Cell Edit & Bottom-Right Fill Handle: Navigate cells with Arrow keys, extend selection with... | [v1.5.1.md](./v1.5.1.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.5.1) |

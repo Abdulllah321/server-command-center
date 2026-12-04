@@ -4,6 +4,17 @@ All notable changes to **Server Command Center** are documented here. Individual
 
 ---
 
+## [v1.5.5](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.5.5) — 2026-12-04
+*Full notes: [v1.5.5.md](./v1.5.5.md)*
+
+Fix Blank Screen When Clicking Notifications: Corrected the notification & toast Inspect route from `/servers/:id` to `/server/:id?tab=alerts` (with fallback to `/activity` when no server ID is attached) and added catch-all router fallbacks so unmatched URLs never render a blank screen.
+
+### Highlights
+- Notification Click & Toast Inspect Fix: Clicking any alert in the Notification Center or clicking `Inspect` on an incoming alert toast now opens the server directly on its `Alerts` tab instead of navigating to a non-existent `/servers/:id` route.
+- Catch-All Router Safety Fallback: Added `<Route path="*">` fallbacks in `App.tsx` so any unmatched path safely redirects to `/` instead of trapping the app on a blank dark/white screen.
+
+---
+
 ## [v1.5.4](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.5.4) — 2026-12-03
 *Full notes: [v1.5.4.md](./v1.5.4.md)*
 

@@ -4,7 +4,7 @@
  * Powered by Falah Tech (falah-tech.com)
  */
 
-export const APP_VERSION = '1.5.4';
+export const APP_VERSION = '1.5.5';
 export const GITHUB_REPO = 'Abdulllah321/server-command-center';
 
 export interface DocumentedRelease {
@@ -16,6 +16,13 @@ export interface DocumentedRelease {
 }
 
 export const DOCUMENTED_CHANGELOGS: Record<string, DocumentedRelease> = {
+  'v1.5.5': {
+    summary: 'Fix Blank Screen When Clicking Notifications: Corrected the notification & toast Inspect route from `/servers/:id` to `/server/:id?tab=alerts` (with fallback to `/activity` when no server ID is attached) and added catch-all router fallbacks so unmatched URLs never render a blank screen.',
+    highlights: [
+      'Notification Click & Toast Inspect Fix: Clicking any alert in the Notification Center or clicking `Inspect` on an incoming alert toast now opens the server directly on its `Alerts` tab instead of navigating to a non-existent `/servers/:id` route.',
+      'Catch-All Router Safety Fallback: Added `<Route path="*">` fallbacks in `App.tsx` so any unmatched path safely redirects to `/` instead of trapping the app on a blank dark/white screen.'
+    ]
+  },
   'v1.5.4': {
     summary: 'Inferred FK Auto-Discovery, 1-Click Multi-Hop Postmortem Joins & Show/Hide Column Controls: Automatically discovers ORM/Prisma relationships (*Id -> Table.id) without formal SQL foreign keys, chains 1-hop & 2-hop joins (e.g. User -> Role -> RolePermission -> Permission + ActivityLog) in one click, and lets you hide/show columns (including Hide Sensitive) in both SQL generation and Excel/JSON results.',
     highlights: [
