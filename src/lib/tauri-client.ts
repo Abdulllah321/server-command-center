@@ -1484,6 +1484,175 @@ export const getProvisionHistory = async (serverId?: string): Promise<ProvisionR
   return await invoke('get_provision_history', { serverId: serverId || null });
 };
 
+// ==========================================
+// Cloudflare Edge, DDoS, WAF, Free SSL & Caching
+// ==========================================
+
+export interface CloudflareAccount {
+  id: string;
+  label: string;
+  cf_account_id?: string | null;
+  email?: string | null;
+  has_token: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SaveCloudflareAccountOptions {
+  id?: string;
+  label: string;
+  api_token: string;
+  cf_account_id?: string;
+  email?: string;
+}
+
+export interface CloudflareZone {
+  id: string;
+  name: string;
+  status: string;
+  paused: boolean;
+  plan_name: string;
+  name_servers: string[];
+}
+
+export interface CloudflareDnsRecord {
+  id: string;
+  record_type: string;
+  name: string;
+  content: string;
+  proxied: boolean;
+  proxiable: boolean;
+  ttl: number;
+}
+
+export interface CloudflareWafRule {
+  id: string;
+  ruleset_id: string;
+  description: string;
+  expression: string;
+  action: string;
+  enabled: boolean;
+}
+
+export interface CloudflareZoneOverview {
+  zone_id: string;
+  dns_records: CloudflareDnsRecord[];
+  settings: Record<string, any>;
+  waf_ruleset_id?: string | null;
+  waf_rules: CloudflareWafRule[];
+  waf_error?: string | null;
+}
+
+export const listCloudflareAccounts = async (): Promise<CloudflareAccount[]> => {
+  return await invoke('list_cloudflare_accounts');
+};
+
+export const saveCloudflareAccount = async (
+  options: SaveCloudflareAccountOptions
+): Promise<CloudflareAccount> => {
+  return await invoke('save_cloudflare_account', { options });
+};
+
+export const deleteCloudflareAccount = async (accountId: string): Promise<void> => {
+  return await invoke('delete_cloudflare_account', { accountId });
+};
+
+export const listCloudflareZones = async (accountId: string): Promise<CloudflareZone[]> => {
+  return await invoke('list_cloudflare_zones', { accountId });
+};
+
+export const getCloudflareZoneOverview = async (
+  accountId: string,
+  zoneId: string
+): Promise<CloudflareZoneOverview> => {
+  return await invoke('get_cloudflare_zone_overview', { accountId, zoneId });
+};
+
+export const updateCloudflareZoneSetting = async (
+  accountId: string,
+  zoneId: string,
+  settingId: string,
+  value: unknown
+): Promise<unknown> => {
+  return await invoke('update_cloudflare_zone_setting', { accountId, zoneId, settingId, value });
+};
+
+export const toggleCloudflareDnsProxy = async (
+  accountId: string,
+  zoneId: string,
+  recordId: string,
+  proxied: boolean
+): Promise<void> => {
+  return await invoke('toggle_cloudflare_dns_proxy', { accountId, zoneId, recordId, proxied });
+};
+
+export const upsertCloudflareDnsRecord = async (
+  accountId: string,
+  zoneId: string,
+  recordType: string,
+  name: string,
+  content: string,
+  proxied: boolean
+): Promise<void> => {
+  return await invoke('upsert_cloudflare_dns_record', {
+    accountId,
+    zoneId,
+    recordType,
+    name,
+    content,
+    proxied,
+  });
+};
+
+export const purgeCloudflareCache = async (
+  accountId: string,
+  zoneId: string,
+  purgeEverything: boolean,
+  files?: string[]
+): Promise<void> => {
+  return await invoke('purge_cloudflare_cache', {
+    accountId,
+    zoneId,
+    purgeEverything,
+    files: files || null,
+  });
+};
+
+export const applyCloudflarePreset = async (
+  accountId: string,
+  zoneId: string,
+  preset: 'recommended_free' | 'under_attack' | 'normal_ddos' | 'dev_bypass'
+): Promise<string> => {
+  return await invoke('apply_cloudflare_preset', { accountId, zoneId, preset });
+};
+
+export const deployCloudflareWafPreset = async (
+  accountId: string,
+  zoneId: string,
+  preset: 'sqli_xss_traversal' | 'bad_bots_scanners' | 'api_auth_challenge' | 'challenge_countries',
+  countries?: string[]
+): Promise<string> => {
+  return await invoke('deploy_cloudflare_waf_preset', {
+    accountId,
+    zoneId,
+    preset,
+    countries: countries || null,
+  });
+};
+
+export const deleteCloudflareWafRule = async (
+  accountId: string,
+  zoneId: string,
+  rulesetId: string,
+  ruleId: string
+): Promise<void> => {
+  return await invoke('delete_cloudflare_waf_rule', { accountId, zoneId, rulesetId, ruleId });
+};
+
+export const syncNginxCloudflareRealIp = async (serverId: string): Promise<string> => {
+  return await invoke('sync_nginx_cloudflare_real_ip', { serverId });
+};
+
 
 
 

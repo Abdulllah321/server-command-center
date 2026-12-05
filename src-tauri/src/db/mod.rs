@@ -64,6 +64,7 @@ fn run_migrations(conn: &mut Connection) -> Result<()> {
         ("0010_server_sudo_mode", include_str!("migrations/0010_server_sudo_mode.sql")),
         ("0011_backup_policies", include_str!("migrations/0011_backup_policies.sql")),
         ("0012_backup_formatter", include_str!("migrations/0012_backup_formatter.sql")),
+        ("0013_cloudflare", include_str!("migrations/0013_cloudflare.sql")),
     ];
 
     for (migration_id, migration_sql) in migrations {

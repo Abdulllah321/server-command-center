@@ -13,7 +13,7 @@
 
 param (
     [Parameter(Mandatory=$false)]
-    [string]$Version = "1.5.5"
+    [string]$Version = "1.5.6"
 )
 
 $ErrorActionPreference = "Stop"

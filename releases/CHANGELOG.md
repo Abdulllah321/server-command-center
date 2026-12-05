@@ -4,6 +4,19 @@ All notable changes to **Server Command Center** are documented here. Individual
 
 ---
 
+## [v1.5.6](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.5.6) — 2026-12-05
+*Full notes: [v1.5.6.md](./v1.5.6.md)*
+
+Cloudflare Edge Integration (DDoS Protection, WAF Common Attack Shields, Free SSL/TLS, Edge Caching & Nginx Real-IP): Manage Cloudflare protection for your websites & projects directly inside Nginx Proxy -> Cloudflare Edge & WAF.
+
+### Highlights
+- DDoS Protection & Emergency Under-Attack Mode: Toggle `I'm Under Attack!` JS Challenge in 1 click, configure Security Level (`low` / `medium` / `high` / `under_attack`), Browser Integrity Check, and Challenge TTL.
+- Free WAF Common Attack Shields: 1-click deploy custom WAF rules to block SQLi/XSS/Path Traversal, `.env`/`.git`/`wp-login.php` scanners, challenge `/admin` & `/api/auth`, or geo-challenge specific countries.
+- Free Universal SSL/TLS & Edge Caching: Configure SSL Mode (`Flexible` / `Full` / `Strict`), Always Use HTTPS, Automatic HTTPS Rewrites, TLS 1.3, Caching Level, Browser Cache TTL, Brotli, Dev Mode, and 1-click Purge Everything / Purge URLs.
+- Orange-Cloud DNS Proxy & Nginx Real-IP Sync: Toggle Proxied status on DNS records, add A/AAAA/CNAME records, and sync `/etc/nginx/conf.d/cloudflare-real-ip.conf` so Nginx logs real visitor IPs.
+
+---
+
 ## [v1.5.5](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.5.5) — 2026-12-04
 *Full notes: [v1.5.5.md](./v1.5.5.md)*
 

@@ -21,18 +21,20 @@ import {
   CheckCircle2, 
   Play, 
   Loader2, 
-  Save
+  Save,
+  Cloud
 } from 'lucide-react';
 import { toast } from 'sonner';
 
 import { SslCockpit } from './SslCockpit';
+import { CloudflareManager } from './CloudflareManager';
 
 interface NginxManagerProps {
   serverId: string;
 }
 
 export const NginxManager: React.FC<NginxManagerProps> = ({ serverId }) => {
-  const [activeTab, setActiveTab] = useState<'sites' | 'ssl'>('sites');
+  const [activeTab, setActiveTab] = useState<'sites' | 'ssl' | 'cloudflare'>('sites');
   const [sites, setSites] = useState<NginxSite[]>([]);
   const [loading, setLoading] = useState(false);
   const [actionLoading, setActionLoading] = useState(false);
@@ -189,6 +191,19 @@ export const NginxManager: React.FC<NginxManagerProps> = ({ serverId }) => {
           <ShieldCheck className="w-3.5 h-3.5" />
           <span>SSL Watchdog & Certificates</span>
         </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('cloudflare')}
+          className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all select-none border cursor-pointer ${
+            activeTab === 'cloudflare'
+              ? 'bg-orange-500/15 text-orange-400 border-orange-500/40 shadow-xs'
+              : 'text-muted-foreground hover:text-foreground hover:bg-muted/60 border-transparent'
+          }`}
+        >
+          <Cloud className="w-3.5 h-3.5" />
+          <span>Cloudflare Edge &amp; WAF</span>
+        </button>
       </div>
 
       {/* Tab View 1: Sites */}
@@ -273,6 +288,11 @@ export const NginxManager: React.FC<NginxManagerProps> = ({ serverId }) => {
       {/* Tab View 2: SSL Certificate Expiry Watchdog & Renewal Cockpit */}
       {activeTab === 'ssl' && (
         <SslCockpit serverId={serverId} />
+      )}
+
+      {/* Tab View 3: Cloudflare Edge (DDoS, WAF, Free SSL, Caching & DNS Proxy) */}
+      {activeTab === 'cloudflare' && (
+        <CloudflareManager serverId={serverId} />
       )}
 
 

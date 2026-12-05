@@ -16,6 +16,7 @@ pub mod logs;
 pub mod rebuild;
 pub mod backups;
 pub mod nginx;
+pub mod cloudflare;
 pub mod alerts;
 pub mod tunnels;
 pub mod scheduled_rebuilds;
