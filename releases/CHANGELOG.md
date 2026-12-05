@@ -4,6 +4,18 @@ All notable changes to **Server Command Center** are documented here. Individual
 
 ---
 
+## [v1.6.1](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.6.1) — 2026-12-05
+*Full notes: [v1.6.1.md](./v1.6.1.md)*
+
+1-Click GitHub Private Repo Auth & Deploy Key Fix: Eliminates "Invalid username or token / Password authentication is not supported" failures during CI/CD pulls via server-side GitHub PAT (~/.git-credentials) or SSH Deploy Key setup + inline error quick-fix.
+
+### Highlights
+- 1-Click GitHub PAT Setup: Paste a GitHub Personal Access Token once in `GitHub Auth` to configure `credential.helper store` (`~/.git-credentials`, `chmod 600`) for all HTTPS repos on the server.
+- Server SSH Deploy Key & HTTPS→SSH Switch: Generate/copy `~/.ssh/id_ed25519_github` and convert any repo remote from `https://github.com/...` to `git@github.com:...` in one click.
+- Inline Pipeline Auth Quick-Fix: Automatically detects `Authentication failed` / `Permission denied (publickey)` in failed CI/CD steps and offers a 1-click `Fix GitHub Auth` button.
+
+---
+
 ## [v1.6.0](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.6.0) — 2026-12-05
 *Full notes: [v1.6.0.md](./v1.6.0.md)*
 

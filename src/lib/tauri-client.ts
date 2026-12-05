@@ -1680,6 +1680,24 @@ export const scanRemoteProjects = async (
   });
 };
 
+export const configureServerGithubPat = async (
+  serverId: string,
+  githubToken: string
+): Promise<string> => {
+  return await invoke('configure_server_github_pat', { serverId, githubToken });
+};
+
+export const generateServerGithubSshKey = async (serverId: string): Promise<string> => {
+  return await invoke('generate_server_github_ssh_key', { serverId });
+};
+
+export const convertRepoRemoteToSsh = async (
+  serverId: string,
+  repoPath: string
+): Promise<string> => {
+  return await invoke('convert_repo_remote_to_ssh', { serverId, repoPath });
+};
+
 
 
 

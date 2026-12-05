@@ -632,3 +632,247 @@ done
     Ok(results)
 }
 
+#[tauri::command]
+pub async fn configure_server_github_pat(
+    state: tauri::State<'_, AppState>,
+    app_handle: tauri::AppHandle,
+    server_id: String,
+    mut github_token: String,
+) -> CommandResult<String> {
+    use base64::Engine as _;
+    use russh::ChannelMsg;
+    use tokio::time::{timeout, Duration};
+    use zeroize::Zeroize;
+
+    let clean_server = server_id.trim().to_string();
+    let clean_token = github_token.trim().to_string();
+    if clean_server.is_empty() || clean_token.is_empty() {
+        github_token.zeroize();
+        return Err(CommandError::InvalidInput(
+            "Server ID and GitHub Token are required".into(),
+        ));
+    }
+
+    // Store token in OS Keychain for future reference
+    let _ = crate::secrets::keychain::store_secret(&format!("gh_pat_{}", clean_server), &clean_token);
+
+    let session_arc = state
+        .session_manager
+        .get_or_connect(clean_server.clone(), state.db.clone(), app_handle)
+        .await?;
+    let session = session_arc.lock().await;
+
+    // Encode credential line cleanly via base64 so token never appears in process args or logs
+    let mut cred_line = format!("https://x-access-token:{}@github.com\n", clean_token);
+    github_token.zeroize();
+    let cred_b64 = base64::engine::general_purpose::STANDARD.encode(cred_line.as_bytes());
+    cred_line.zeroize();
+
+    let script = format!(
+        r#"
+set -e
+git config --global credential.helper store
+touch "$HOME/.git-credentials"
+chmod 600 "$HOME/.git-credentials"
+grep -v '@github.com' "$HOME/.git-credentials" > "$HOME/.git-credentials.tmp" 2>/dev/null || true
+echo "{}" | base64 -d >> "$HOME/.git-credentials.tmp"
+mv "$HOME/.git-credentials.tmp" "$HOME/.git-credentials"
+chmod 600 "$HOME/.git-credentials"
+echo "GH_PAT_CONFIGURED"
+"#,
+        cred_b64
+    );
+
+    let mut channel = session
+        .channel_open_session()
+        .await
+        .map_err(|e| CommandError::Internal(format!("SSH channel error: {}", e)))?;
+    channel
+        .exec(true, script)
+        .await
+        .map_err(|e| CommandError::Internal(format!("SSH exec error: {}", e)))?;
+
+    let mut stderr = String::new();
+    let mut exit_code: Option<u32> = None;
+    timeout(Duration::from_secs(15), async {
+        while let Some(msg) = channel.wait().await {
+            match msg {
+                ChannelMsg::ExtendedData { data, .. } => stderr.push_str(&String::from_utf8_lossy(&data)),
+                ChannelMsg::ExitStatus { exit_status } => exit_code = Some(exit_status),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .map_err(|_| CommandError::Internal("Timed out configuring GitHub credentials".into()))?;
+
+    let res = if exit_code.unwrap_or(1) == 0 {
+        Ok("Configured GitHub HTTPS token on server (~/.git-credentials)".to_string())
+    } else {
+        Err(CommandError::Internal(format!(
+            "Failed to configure GitHub credentials: {}",
+            crate::secrets::redact::redact_secrets(stderr.trim())
+        )))
+    };
+
+    if let Ok(conn) = state.db.lock() {
+        log_activity(
+            &conn,
+            ActivityEntry {
+                server_id: Some(clean_server),
+                action: "CONFIGURE_GITHUB_PAT".into(),
+                target: Some("github.com".into()),
+                status: if res.is_ok() { "success".into() } else { "failed".into() },
+                detail: res.as_ref().err().map(|e| e.to_string()),
+                duration_ms: None,
+            },
+        );
+    }
+
+    res
+}
+
+#[tauri::command]
+pub async fn generate_server_github_ssh_key(
+    state: tauri::State<'_, AppState>,
+    app_handle: tauri::AppHandle,
+    server_id: String,
+) -> CommandResult<String> {
+    use russh::ChannelMsg;
+    use tokio::time::{timeout, Duration};
+
+    if server_id.trim().is_empty() {
+        return Err(CommandError::InvalidInput("Server ID cannot be empty".into()));
+    }
+
+    let session_arc = state
+        .session_manager
+        .get_or_connect(server_id, state.db.clone(), app_handle)
+        .await?;
+    let session = session_arc.lock().await;
+
+    let script = r#"
+mkdir -p "$HOME/.ssh"
+chmod 700 "$HOME/.ssh"
+if [ ! -f "$HOME/.ssh/id_ed25519_github" ]; then
+  ssh-keygen -t ed25519 -N "" -C "scc-deploy@server" -f "$HOME/.ssh/id_ed25519_github" >/dev/null 2>&1
+fi
+ssh-keyscan -H github.com >> "$HOME/.ssh/known_hosts" 2>/dev/null || true
+if ! grep -q "id_ed25519_github" "$HOME/.ssh/config" 2>/dev/null; then
+  printf "\nHost github.com\n  HostName github.com\n  User git\n  IdentityFile ~/.ssh/id_ed25519_github\n  IdentitiesOnly yes\n" >> "$HOME/.ssh/config"
+  chmod 600 "$HOME/.ssh/config"
+fi
+cat "$HOME/.ssh/id_ed25519_github.pub"
+"#;
+
+    let mut channel = session
+        .channel_open_session()
+        .await
+        .map_err(|e| CommandError::Internal(format!("SSH channel error: {}", e)))?;
+    channel
+        .exec(true, script)
+        .await
+        .map_err(|e| CommandError::Internal(format!("SSH exec error: {}", e)))?;
+
+    let mut stdout = String::new();
+    let mut stderr = String::new();
+    let mut exit_code: Option<u32> = None;
+    timeout(Duration::from_secs(20), async {
+        while let Some(msg) = channel.wait().await {
+            match msg {
+                ChannelMsg::Data { data } => stdout.push_str(&String::from_utf8_lossy(&data)),
+                ChannelMsg::ExtendedData { data, .. } => stderr.push_str(&String::from_utf8_lossy(&data)),
+                ChannelMsg::ExitStatus { exit_status } => exit_code = Some(exit_status),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .map_err(|_| CommandError::Internal("Timed out generating GitHub SSH key".into()))?;
+
+    if exit_code.unwrap_or(1) != 0 || stdout.trim().is_empty() {
+        return Err(CommandError::Internal(format!(
+            "Failed to generate SSH key: {}",
+            stderr.trim()
+        )));
+    }
+
+    Ok(stdout.trim().to_string())
+}
+
+#[tauri::command]
+pub async fn convert_repo_remote_to_ssh(
+    state: tauri::State<'_, AppState>,
+    app_handle: tauri::AppHandle,
+    server_id: String,
+    repo_path: String,
+) -> CommandResult<String> {
+    use russh::ChannelMsg;
+    use tokio::time::{timeout, Duration};
+
+    let clean_path = repo_path.trim();
+    if !clean_path.starts_with('/')
+        || clean_path.contains("..")
+        || !clean_path
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_' | '.'))
+    {
+        return Err(CommandError::InvalidInput("Invalid repository path".into()));
+    }
+
+    let session_arc = state
+        .session_manager
+        .get_or_connect(server_id, state.db.clone(), app_handle)
+        .await?;
+    let session = session_arc.lock().await;
+
+    let script = format!(
+        r#"
+cd "{path}"
+URL=$(git remote get-url origin 2>/dev/null || echo "")
+if [ -z "$URL" ]; then
+  echo "No origin remote found" >&2
+  exit 1
+fi
+NEW_URL=$(printf "%s" "$URL" | sed -E 's|^https://([^@]+@)?github\.com/|git@github.com:|')
+git remote set-url origin "$NEW_URL"
+echo "$NEW_URL"
+"#,
+        path = clean_path
+    );
+
+    let mut channel = session
+        .channel_open_session()
+        .await
+        .map_err(|e| CommandError::Internal(format!("SSH channel error: {}", e)))?;
+    channel
+        .exec(true, script)
+        .await
+        .map_err(|e| CommandError::Internal(format!("SSH exec error: {}", e)))?;
+
+    let mut stdout = String::new();
+    let mut stderr = String::new();
+    let mut exit_code: Option<u32> = None;
+    timeout(Duration::from_secs(15), async {
+        while let Some(msg) = channel.wait().await {
+            match msg {
+                ChannelMsg::Data { data } => stdout.push_str(&String::from_utf8_lossy(&data)),
+                ChannelMsg::ExtendedData { data, .. } => stderr.push_str(&String::from_utf8_lossy(&data)),
+                ChannelMsg::ExitStatus { exit_status } => exit_code = Some(exit_status),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .map_err(|_| CommandError::Internal("Timed out updating git remote".into()))?;
+
+    if exit_code.unwrap_or(1) != 0 {
+        return Err(CommandError::Internal(format!(
+            "Failed to convert remote to SSH: {}",
+            stderr.trim()
+        )));
+    }
+
+    Ok(stdout.trim().to_string())
+}
+

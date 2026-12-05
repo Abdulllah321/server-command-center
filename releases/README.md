@@ -3,14 +3,15 @@
 All versioned releases, release notes, and changelogs for **Server Command Center** (Powered by [Falah Tech](https://falah-tech.com)).
 
 - **Full Consolidated Changelog**: [CHANGELOG.md](./CHANGELOG.md)
-- **Latest Release**: [v1.6.0](./v1.6.0.md) (2026-12-05)
+- **Latest Release**: [v1.6.1](./v1.6.1.md) (2026-12-05)
 - **GitHub Releases**: https://github.com/Abdulllah321/server-command-center/releases
 
 ## All Releases
 
 | Version | Date | Summary | Notes | GitHub |
 | :--- | :--- | :--- | :--- | :--- |
-| `v1.6.0` **(Latest)** | 2026-12-05 | CI/CD Deployment Engine with Polyglot Tech-Stack Auto-Discovery & Brand Logos: Scan /var/www (or any path) to automatically detect Next.js, ... | [v1.6.0.md](./v1.6.0.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.6.0) |
+| `v1.6.1` **(Latest)** | 2026-12-05 | 1-Click GitHub Private Repo Auth & Deploy Key Fix: Eliminates "Invalid username or token / Password authentication is not supported" failure... | [v1.6.1.md](./v1.6.1.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.6.1) |
+| `v1.6.0` | 2026-12-05 | CI/CD Deployment Engine with Polyglot Tech-Stack Auto-Discovery & Brand Logos: Scan /var/www (or any path) to automatically detect Next.js, ... | [v1.6.0.md](./v1.6.0.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.6.0) |
 | `v1.5.6` | 2026-12-05 | Cloudflare Edge Integration (DDoS Protection, WAF Common Attack Shields, Free SSL/TLS, Edge Caching & Nginx Real-IP): Manage Cloudflare prot... | [v1.5.6.md](./v1.5.6.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.5.6) |
 | `v1.5.5` | 2026-12-04 | Fix Blank Screen When Clicking Notifications: Corrected the notification & toast Inspect route from `/servers/:id` to `/server/:id?tab=alert... | [v1.5.5.md](./v1.5.5.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.5.5) |
 | `v1.5.4` | 2026-12-03 | Inferred FK Auto-Discovery, 1-Click Multi-Hop Postmortem Joins & Show/Hide Column Controls: Automatically discovers ORM/Prisma relationships... | [v1.5.4.md](./v1.5.4.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.5.4) |

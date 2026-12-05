@@ -21,7 +21,9 @@ import {
   RotateCcw,
   Search,
   Sparkles,
-  Layers
+  Layers,
+  KeyRound,
+  Copy
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -49,7 +51,10 @@ import {
   listScheduledRebuilds,
   cancelScheduledRebuild,
   runScheduledRebuildNow,
-  scanRemoteProjects
+  scanRemoteProjects,
+  configureServerGithubPat,
+  generateServerGithubSshKey,
+  convertRepoRemoteToSsh
 } from '@/lib/tauri-client';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { toast } from 'sonner';
@@ -107,6 +112,15 @@ export const ServerRebuildDeck = ({ serverId }: ServerRebuildDeckProps) => {
   const [discoveredProjects, setDiscoveredProjects] = useState<DiscoveredProject[]>([]);
   const [selectedScanPaths, setSelectedScanPaths] = useState<string[]>([]);
   const [settingUpTargets, setSettingUpTargets] = useState(false);
+
+  // GitHub Auth / Deploy Key Modal State
+  const [gitAuthModalOpen, setGitAuthModalOpen] = useState(false);
+  const [gitAuthPat, setGitAuthPat] = useState('');
+  const [savingGitPat, setSavingGitPat] = useState(false);
+  const [gitSshPubKey, setGitSshPubKey] = useState('');
+  const [generatingGitKey, setGeneratingGitKey] = useState(false);
+  const [gitAuthRepoPath, setGitAuthRepoPath] = useState('');
+  const [convertingRemote, setConvertingRemote] = useState(false);
 
   useEffect(() => {
     loadData();
@@ -546,6 +560,20 @@ export const ServerRebuildDeck = ({ serverId }: ServerRebuildDeckProps) => {
           >
             <Clock className="h-3.5 w-3.5 text-primary" />
             Schedule Nightly Deploy
+          </Button>
+
+          <Button
+            variant="outline"
+            size="sm"
+            className="border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 text-xs shrink-0 gap-1.5"
+            onClick={() => {
+              setGitAuthRepoPath('');
+              setGitAuthModalOpen(true);
+            }}
+            title="Configure GitHub PAT or SSH Deploy Key for private repositories"
+          >
+            <KeyRound className="h-3.5 w-3.5" />
+            GitHub Auth
           </Button>
 
           <Button
@@ -1360,6 +1388,37 @@ export const ServerRebuildDeck = ({ serverId }: ServerRebuildDeckProps) => {
                   );
                 })
               )}
+
+              {activePipeline.status === 'failed' &&
+                Object.values(stepStatuses).some((st) =>
+                  /Authentication failed|Invalid username or token|Password authentication is not supported|Permission denied \(publickey\)|could not read Username/i.test(
+                    st.output || ''
+                  )
+                ) && (
+                  <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="space-y-0.5">
+                      <p className="font-semibold text-amber-300 flex items-center gap-1.5">
+                        <KeyRound className="w-3.5 h-3.5" />
+                        GitHub Authentication Required
+                      </p>
+                      <p className="text-[11px] text-muted-foreground">
+                        This private repo needs a GitHub Personal Access Token (HTTPS) or an SSH Deploy Key on the server.
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={() => {
+                        setGitAuthRepoPath(activePipeline.targetPath);
+                        setGitAuthModalOpen(true);
+                      }}
+                      className="h-7 text-xs bg-amber-600 hover:bg-amber-500 text-white gap-1.5"
+                    >
+                      <KeyRound className="w-3 h-3" />
+                      Fix GitHub Auth
+                    </Button>
+                  </div>
+                )}
             </div>
 
             <DialogFooter className="flex justify-between items-center sm:justify-between border-t border-border pt-3">
@@ -1515,6 +1574,157 @@ export const ServerRebuildDeck = ({ serverId }: ServerRebuildDeckProps) => {
             >
               {settingUpTargets && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
               Setup Selected Targets ({selectedScanPaths.length})
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* GitHub Auth & Private Repo Fix Modal */}
+      <Dialog open={gitAuthModalOpen} onOpenChange={setGitAuthModalOpen}>
+        <DialogContent className="max-w-lg bg-card border-border text-foreground">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-base">
+              <KeyRound className="h-4 w-4 text-amber-400" />
+              GitHub Private Repo Authentication
+            </DialogTitle>
+            <DialogDescription className="text-xs text-muted-foreground">
+              Fix <code>Authentication failed</code> / <code>Password authentication is not supported</code> errors for all CI/CD pulls on this server.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-4 text-xs">
+            {/* Option A: GitHub PAT for HTTPS repos */}
+            <div className="rounded-xl border border-border bg-background/50 p-3.5 space-y-2.5">
+              <div>
+                <p className="font-semibold text-foreground">Option 1: GitHub Personal Access Token (Fastest for HTTPS)</p>
+                <p className="text-[11px] text-muted-foreground">
+                  Saves your token in <code>~/.git-credentials</code> (<code>chmod 600</code>) on this server so every <code>https://github.com/...</code> repo pulls without prompts.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <Input
+                  type="password"
+                  value={gitAuthPat}
+                  onChange={(e) => setGitAuthPat(e.target.value)}
+                  placeholder="ghp_... or github_pat_..."
+                  className="h-8 text-xs font-mono bg-background"
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={savingGitPat || !gitAuthPat.trim()}
+                  onClick={async () => {
+                    setSavingGitPat(true);
+                    try {
+                      const msg = await configureServerGithubPat(serverId, gitAuthPat.trim());
+                      toast.success(msg);
+                      setGitAuthPat('');
+                      setGitAuthModalOpen(false);
+                    } catch (err: any) {
+                      toast.error('Failed to configure GitHub token', { description: err?.message || String(err) });
+                    } finally {
+                      setSavingGitPat(false);
+                    }
+                  }}
+                  className="h-8 text-xs bg-emerald-600 hover:bg-emerald-500 text-white shrink-0 gap-1"
+                >
+                  {savingGitPat && <Loader2 className="w-3 h-3 animate-spin" />}
+                  Save &amp; Apply
+                </Button>
+              </div>
+            </div>
+
+            {/* Option B: SSH Deploy Key */}
+            <div className="rounded-xl border border-border bg-background/50 p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <p className="font-semibold text-foreground">Option 2: Server SSH Deploy Key</p>
+                  <p className="text-[11px] text-muted-foreground">
+                    Generates <code>~/.ssh/id_ed25519_github</code> and configures <code>~/.ssh/config</code>. Add the key to GitHub → Settings → SSH / Deploy Keys.
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={generatingGitKey}
+                  onClick={async () => {
+                    setGeneratingGitKey(true);
+                    try {
+                      const pub = await generateServerGithubSshKey(serverId);
+                      setGitSshPubKey(pub);
+                      toast.success('Generated/loaded server GitHub SSH key');
+                    } catch (err: any) {
+                      toast.error('Failed to generate SSH key', { description: err?.message || String(err) });
+                    } finally {
+                      setGeneratingGitKey(false);
+                    }
+                  }}
+                  className="h-7 text-xs shrink-0 gap-1"
+                >
+                  {generatingGitKey && <Loader2 className="w-3 h-3 animate-spin" />}
+                  Get SSH Key
+                </Button>
+              </div>
+
+              {gitSshPubKey && (
+                <div className="space-y-1.5">
+                  <div className="flex items-center gap-1.5">
+                    <Input
+                      readOnly
+                      value={gitSshPubKey}
+                      className="h-7 text-[11px] font-mono bg-background"
+                    />
+                    <Button
+                      type="button"
+                      size="icon"
+                      variant="outline"
+                      onClick={() => {
+                        navigator.clipboard.writeText(gitSshPubKey);
+                        toast.success('Copied public SSH key');
+                      }}
+                      className="h-7 w-7 shrink-0"
+                    >
+                      <Copy className="w-3 h-3" />
+                    </Button>
+                  </div>
+                </div>
+              )}
+
+              {gitAuthRepoPath && (
+                <div className="flex items-center justify-between gap-2 pt-1 border-t border-border/50">
+                  <span className="text-[11px] font-mono text-muted-foreground truncate">
+                    Repo: {gitAuthRepoPath}
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={convertingRemote}
+                    onClick={async () => {
+                      setConvertingRemote(true);
+                      try {
+                        const newUrl = await convertRepoRemoteToSsh(serverId, gitAuthRepoPath);
+                        toast.success(`Switched origin to ${newUrl}`);
+                      } catch (err: any) {
+                        toast.error('Failed to switch remote', { description: err?.message || String(err) });
+                      } finally {
+                        setConvertingRemote(false);
+                      }
+                    }}
+                    className="h-7 text-[11px] shrink-0"
+                  >
+                    {convertingRemote && <Loader2 className="w-3 h-3 animate-spin mr-1" />}
+                    Switch HTTPS → SSH
+                  </Button>
+                </div>
+              )}
+            </div>
+          </div>
+
+          <DialogFooter>
+            <Button variant="outline" size="sm" onClick={() => setGitAuthModalOpen(false)}>
+              Close
             </Button>
           </DialogFooter>
         </DialogContent>

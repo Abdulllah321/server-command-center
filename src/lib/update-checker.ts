@@ -4,7 +4,7 @@
  * Powered by Falah Tech (falah-tech.com)
  */
 
-export const APP_VERSION = '1.6.0';
+export const APP_VERSION = '1.6.1';
 export const GITHUB_REPO = 'Abdulllah321/server-command-center';
 
 export interface DocumentedRelease {
@@ -16,6 +16,14 @@ export interface DocumentedRelease {
 }
 
 export const DOCUMENTED_CHANGELOGS: Record<string, DocumentedRelease> = {
+  'v1.6.1': {
+    summary: '1-Click GitHub Private Repo Auth & Deploy Key Fix: Eliminates "Invalid username or token / Password authentication is not supported" failures during CI/CD pulls via server-side GitHub PAT (~/.git-credentials) or SSH Deploy Key setup + inline error quick-fix.',
+    highlights: [
+      '1-Click GitHub PAT Setup: Paste a GitHub Personal Access Token once in `GitHub Auth` to configure `credential.helper store` (`~/.git-credentials`, `chmod 600`) for all HTTPS repos on the server.',
+      'Server SSH Deploy Key & HTTPS→SSH Switch: Generate/copy `~/.ssh/id_ed25519_github` and convert any repo remote from `https://github.com/...` to `git@github.com:...` in one click.',
+      'Inline Pipeline Auth Quick-Fix: Automatically detects `Authentication failed` / `Permission denied (publickey)` in failed CI/CD steps and offers a 1-click `Fix GitHub Auth` button.'
+    ]
+  },
   'v1.6.0': {
     summary: 'CI/CD Deployment Engine with Polyglot Tech-Stack Auto-Discovery & Brand Logos: Scan /var/www (or any path) to automatically detect Next.js, NestJS, Turborepo, Laravel, PHP, n8n Automation, Vite, Python (FastAPI/Django), Go, Rust, and Docker Compose—with Bun/pnpm/npm/Composer/pip/Cargo detection and zero-downtime pipelines.',
     highlights: [
