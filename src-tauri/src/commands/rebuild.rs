@@ -84,6 +84,82 @@ pub fn seed_builtin_profiles(conn: &rusqlite::Connection) -> CommandResult<()> {
                 RebuildStep { label: "Restart PM2".into(), command: "pm2 restart {{pm2_name}}".into(), continue_on_error: false },
             ],
         ),
+        (
+            "Turborepo / Monorepo (Zero-Downtime)",
+            vec![
+                RebuildStep { label: "1. Git Pull".into(), command: "git fetch origin -q && git pull --ff-only -q".into(), continue_on_error: false },
+                RebuildStep { label: "2. Install Workspace Deps".into(), command: "export NODE_OPTIONS=\"--max-old-space-size=4096\" && (bun install --silent || pnpm install --silent || npm install --silent)".into(), continue_on_error: false },
+                RebuildStep { label: "3. Turborepo Build".into(), command: "export NODE_OPTIONS=\"--max-old-space-size=4096\" && (bunx turbo run build || npx turbo run build)".into(), continue_on_error: false },
+                RebuildStep { label: "4. PM2 Reload Process".into(), command: "if pm2 show {{pm2_name}} >/dev/null 2>&1; then pm2 reload {{pm2_name}} --update-env || pm2 restart {{pm2_name}} --update-env; else echo \"PM2 process {{pm2_name}} not running — start apps from PM2 tab if needed\"; fi".into(), continue_on_error: false },
+            ],
+        ),
+        (
+            "Vite / React / Static SPA (Zero-Downtime)",
+            vec![
+                RebuildStep { label: "1. Git Pull".into(), command: "git fetch origin -q && git pull --ff-only -q".into(), continue_on_error: false },
+                RebuildStep { label: "2. Install Dependencies".into(), command: "export NODE_OPTIONS=\"--max-old-space-size=3072\" && (bun install --silent || pnpm install --silent || npm install --silent)".into(), continue_on_error: false },
+                RebuildStep { label: "3. Build Static Bundle".into(), command: "bun run build || pnpm build || npm run build".into(), continue_on_error: false },
+                RebuildStep { label: "4. Reload Nginx / PM2".into(), command: "(pm2 show {{pm2_name}} >/dev/null 2>&1 && pm2 reload {{pm2_name}} --update-env) || sudo systemctl reload nginx || sudo nginx -s reload || true".into(), continue_on_error: false },
+            ],
+        ),
+        (
+            "Python (FastAPI / Django / Flask + venv)",
+            vec![
+                RebuildStep { label: "1. Git Pull".into(), command: "git fetch origin -q && git pull --ff-only -q".into(), continue_on_error: false },
+                RebuildStep { label: "2. Setup venv & Install Deps".into(), command: "([ ! -d .venv ] && python3 -m venv .venv || true) && . .venv/bin/activate && (([ -f requirements.txt ] && pip install -q -r requirements.txt) || ([ -f pyproject.toml ] && pip install -q -e .) || true)".into(), continue_on_error: false },
+                RebuildStep { label: "3. Django Migrate (If Present)".into(), command: "([ -f manage.py ] && .venv/bin/python manage.py migrate --noinput && .venv/bin/python manage.py collectstatic --noinput) || true".into(), continue_on_error: true },
+                RebuildStep { label: "4. PM2 / Systemd Reload".into(), command: "(pm2 show {{pm2_name}} >/dev/null 2>&1 && pm2 reload {{pm2_name}} --update-env) || sudo systemctl restart {{pm2_name}} || true".into(), continue_on_error: false },
+            ],
+        ),
+        (
+            "Go (Binary Compile & Reload)",
+            vec![
+                RebuildStep { label: "1. Git Pull".into(), command: "git fetch origin -q && git pull --ff-only -q".into(), continue_on_error: false },
+                RebuildStep { label: "2. Download Go Modules".into(), command: "go mod download".into(), continue_on_error: false },
+                RebuildStep { label: "3. Build Release Binary".into(), command: "mkdir -p bin && CGO_ENABLED=0 go build -ldflags=\"-s -w\" -o bin/{{pm2_name}} .".into(), continue_on_error: false },
+                RebuildStep { label: "4. PM2 / Systemd Restart".into(), command: "(pm2 show {{pm2_name}} >/dev/null 2>&1 && pm2 restart {{pm2_name}} --update-env) || sudo systemctl restart {{pm2_name}} || (pm2 start ./bin/{{pm2_name}} --name \"{{pm2_name}}\" && pm2 save)".into(), continue_on_error: false },
+            ],
+        ),
+        (
+            "Rust (Cargo Release Build & Reload)",
+            vec![
+                RebuildStep { label: "1. Git Pull".into(), command: "git fetch origin -q && git pull --ff-only -q".into(), continue_on_error: false },
+                RebuildStep { label: "2. Cargo Build --release".into(), command: "cargo build --release".into(), continue_on_error: false },
+                RebuildStep { label: "4. PM2 / Systemd Restart".into(), command: "(pm2 show {{pm2_name}} >/dev/null 2>&1 && pm2 restart {{pm2_name}} --update-env) || sudo systemctl restart {{pm2_name}} || true".into(), continue_on_error: false },
+            ],
+        ),
+        (
+            "Docker Compose (Build & Up -d)",
+            vec![
+                RebuildStep { label: "1. Git Pull".into(), command: "git fetch origin -q && git pull --ff-only -q".into(), continue_on_error: false },
+                RebuildStep { label: "2. Compose Build & Up".into(), command: "docker compose up -d --build --remove-orphans || docker-compose up -d --build --remove-orphans".into(), continue_on_error: false },
+            ],
+        ),
+        (
+            "Laravel (Artisan Migrate, Cache & PHP-FPM)",
+            vec![
+                RebuildStep { label: "1. Git Pull".into(), command: "git fetch origin -q && git pull --ff-only -q".into(), continue_on_error: false },
+                RebuildStep { label: "2. Composer Install".into(), command: "composer install --no-dev --optimize-autoloader --no-interaction".into(), continue_on_error: false },
+                RebuildStep { label: "3. Artisan Migrate & Cache".into(), command: "php artisan migrate --force && php artisan config:cache && php artisan route:cache && php artisan view:cache".into(), continue_on_error: false },
+                RebuildStep { label: "4. Build Frontend Assets (If Present)".into(), command: "([ -f package.json ] && (bun install --silent || npm install --silent) && (bun run build || npm run build)) || true".into(), continue_on_error: true },
+                RebuildStep { label: "5. Queue Restart & PHP-FPM Reload".into(), command: "(php artisan queue:restart || true) && (sudo systemctl reload php*-fpm || sudo systemctl restart {{pm2_name}} || true)".into(), continue_on_error: false },
+            ],
+        ),
+        (
+            "PHP (Composer & PHP-FPM)",
+            vec![
+                RebuildStep { label: "1. Git Pull".into(), command: "git fetch origin -q && git pull --ff-only -q".into(), continue_on_error: false },
+                RebuildStep { label: "2. Composer Install".into(), command: "([ -f composer.json ] && composer install --no-dev --optimize-autoloader --no-interaction) || true".into(), continue_on_error: false },
+                RebuildStep { label: "3. Reload PHP-FPM / Nginx".into(), command: "sudo systemctl reload php*-fpm || sudo systemctl reload nginx || true".into(), continue_on_error: false },
+            ],
+        ),
+        (
+            "n8n Automation (Docker / PM2 Update & Restart)",
+            vec![
+                RebuildStep { label: "1. Pull Latest Image / Repo".into(), command: "([ -d .git ] && git pull --ff-only -q || true) && (docker compose pull || docker-compose pull || true)".into(), continue_on_error: false },
+                RebuildStep { label: "2. Restart n8n Automation".into(), command: "(docker compose up -d --remove-orphans || docker-compose up -d --remove-orphans) || (pm2 show {{pm2_name}} >/dev/null 2>&1 && pm2 restart {{pm2_name}} --update-env) || true".into(), continue_on_error: false },
+            ],
+        ),
     ];
 
     for (name, steps) in builtins {
@@ -318,3 +394,241 @@ pub async fn delete_profile(
     
     Ok(())
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiscoveredProject {
+    pub path: String,
+    pub project_root: String,
+    pub name: String,
+    pub stack: String,
+    pub package_mgr: String,
+    pub git_branch: String,
+    pub is_git_repo: bool,
+    pub has_prisma: bool,
+    pub recommended_profile: String,
+    pub suggested_pm2_name: String,
+}
+
+#[tauri::command]
+pub async fn scan_remote_projects(
+    state: tauri::State<'_, AppState>,
+    app_handle: tauri::AppHandle,
+    server_id: String,
+    base_path: Option<String>,
+) -> CommandResult<Vec<DiscoveredProject>> {
+    use base64::Engine as _;
+    use russh::ChannelMsg;
+    use tokio::time::{timeout, Duration};
+
+    if server_id.trim().is_empty() {
+        return Err(CommandError::InvalidInput("Server ID cannot be empty".into()));
+    }
+
+    let raw_base = base_path
+        .as_deref()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("/var/www");
+
+    // Validate safe UNIX path characters
+    if !raw_base.starts_with('/')
+        || raw_base.contains("..")
+        || !raw_base
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_' | '.'))
+    {
+        return Err(CommandError::InvalidInput(
+            "Base path must be an absolute path without '..' or special characters".into(),
+        ));
+    }
+
+    let session_arc = state
+        .session_manager
+        .get_or_connect(server_id, state.db.clone(), app_handle)
+        .await?;
+    let session = session_arc.lock().await;
+
+    let script = format!(
+        r#"
+BASE="{base}"
+if [ ! -d "$BASE" ]; then
+  echo "__SCC_NO_DIR__"
+  exit 0
+fi
+
+PM2_MAP=$(pm2 jlist 2>/dev/null | python3 -c '
+import sys, json
+try:
+    arr = json.load(sys.stdin)
+    for p in arr:
+        name = p.get("name","")
+        cwd = (p.get("pm2_env") or {{}}).get("pm_cwd","")
+        if name and cwd:
+            print(f"{{cwd}}\t{{name}}")
+except Exception:
+    pass
+' 2>/dev/null || true)
+
+find "$BASE" -maxdepth 3 \
+  \( -name node_modules -o -name .git -o -name .next -o -name dist -o -name build -o -name .venv -o -name venv -o -name target -o -name vendor -o -name _build_tmp -o -name .turbo -o -name __pycache__ \) -prune \
+  -o -type d -print 2>/dev/null | while IFS= read -r dir; do
+  [ "$dir" = "$BASE" ] && continue
+
+  STACK=""
+  PKG_MGR="npm"
+  PROFILE="Direct In-Place Build (With Downtime)"
+  HAS_PRISMA="0"
+
+  if [ -f "$dir/turbo.json" ] || [ -f "$dir/pnpm-workspace.yaml" ]; then
+    STACK="turborepo"
+    PROFILE="Turborepo / Monorepo (Zero-Downtime)"
+  elif ([ -f "$dir/docker-compose.yml" ] || [ -f "$dir/docker-compose.yaml" ] || [ -f "$dir/compose.yml" ] || [ -f "$dir/compose.yaml" ]) && grep -qi "n8n" "$dir/"*compose*.y*ml 2>/dev/null; then
+    STACK="n8n"
+    PKG_MGR="docker"
+    PROFILE="n8n Automation (Docker / PM2 Update & Restart)"
+  elif [ -f "$dir/artisan" ] && [ -f "$dir/composer.json" ]; then
+    STACK="laravel"
+    PKG_MGR="composer"
+    PROFILE="Laravel (Artisan Migrate, Cache & PHP-FPM)"
+  elif [ -f "$dir/composer.json" ] || [ -f "$dir/index.php" ]; then
+    STACK="php"
+    PKG_MGR="composer"
+    PROFILE="PHP (Composer & PHP-FPM)"
+  elif [ -f "$dir/docker-compose.yml" ] || [ -f "$dir/docker-compose.yaml" ] || [ -f "$dir/compose.yml" ] || [ -f "$dir/compose.yaml" ]; then
+    STACK="docker"
+    PKG_MGR="docker"
+    PROFILE="Docker Compose (Build & Up -d)"
+  elif [ -f "$dir/go.mod" ]; then
+    STACK="go"
+    PKG_MGR="go"
+    PROFILE="Go (Binary Compile & Reload)"
+  elif [ -f "$dir/Cargo.toml" ]; then
+    STACK="rust"
+    PKG_MGR="cargo"
+    PROFILE="Rust (Cargo Release Build & Reload)"
+  elif [ -f "$dir/requirements.txt" ] || [ -f "$dir/pyproject.toml" ] || [ -f "$dir/manage.py" ]; then
+    STACK="python"
+    PKG_MGR="pip"
+    PROFILE="Python (FastAPI / Django / Flask + venv)"
+  elif [ -f "$dir/package.json" ]; then
+    if grep -qi '"n8n"' "$dir/package.json" 2>/dev/null; then
+      STACK="n8n"
+      PROFILE="n8n Automation (Docker / PM2 Update & Restart)"
+    elif [ -f "$dir/next.config.js" ] || [ -f "$dir/next.config.mjs" ] || [ -f "$dir/next.config.ts" ] || grep -q '"next"' "$dir/package.json" 2>/dev/null; then
+      STACK="nextjs"
+      PROFILE="Next.js (Zero-Downtime Staging Swap)"
+    elif [ -f "$dir/nest-cli.json" ] || grep -q '"@nestjs/core"' "$dir/package.json" 2>/dev/null; then
+      STACK="nestjs"
+      PROFILE="NestJS (Zero-Downtime Prisma Sync & Cluster Reload)"
+    elif [ -f "$dir/vite.config.ts" ] || [ -f "$dir/vite.config.js" ] || [ -f "$dir/vite.config.mjs" ] || grep -q '"vite"' "$dir/package.json" 2>/dev/null; then
+      STACK="vite"
+      PROFILE="Vite / React / Static SPA (Zero-Downtime)"
+    else
+      STACK="node"
+      PROFILE="Direct In-Place Build (With Downtime)"
+    fi
+  else
+    continue
+  fi
+
+  if [ "$STACK" = "turborepo" ] || [ "$STACK" = "nextjs" ] || [ "$STACK" = "nestjs" ] || [ "$STACK" = "vite" ] || [ "$STACK" = "node" ] || [ "$STACK" = "n8n" ]; then
+    if [ -f "$dir/bun.lockb" ] || [ -f "$dir/bun.lock" ]; then
+      PKG_MGR="bun"
+    elif [ -f "$dir/pnpm-lock.yaml" ]; then
+      PKG_MGR="pnpm"
+    elif [ -f "$dir/yarn.lock" ]; then
+      PKG_MGR="yarn"
+    else
+      PKG_MGR="npm"
+    fi
+  fi
+
+  if [ -f "$dir/prisma/schema.prisma" ] || [ -f "$dir/schema.prisma" ]; then
+    HAS_PRISMA="1"
+  fi
+
+  IS_GIT="0"
+  BRANCH="main"
+  if [ -d "$dir/.git" ] || git -C "$dir" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    IS_GIT="1"
+    B=$(git -C "$dir" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "main")
+    [ -n "$B" ] && [ "$B" != "HEAD" ] && BRANCH="$B"
+  fi
+
+  REL="${{dir#$BASE/}}"
+  PROJ_ROOT="$BASE/${{REL%%/*}}"
+  PM2_NAME=$(printf "%s\n" "$PM2_MAP" | awk -F'\t' -v d="$dir" '$1 == d {{print $2; exit}}')
+  if [ -z "$PM2_NAME" ]; then
+    PM2_NAME=$(printf "%s" "$REL" | tr '/' '-')
+  fi
+
+  printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n" \
+    "$dir" "$PROJ_ROOT" "$REL" "$STACK" "$PKG_MGR" "$BRANCH" "$IS_GIT" "$HAS_PRISMA" "$PROFILE" "$PM2_NAME"
+done
+"#,
+        base = raw_base
+    );
+
+    let b64 = base64::engine::general_purpose::STANDARD.encode(script.as_bytes());
+    let exec_cmd = format!("echo \"{}\" | base64 -d | bash", b64);
+
+    let mut channel = session
+        .channel_open_session()
+        .await
+        .map_err(|e| CommandError::Internal(format!("SSH channel error: {}", e)))?;
+    channel
+        .exec(true, exec_cmd)
+        .await
+        .map_err(|e| CommandError::Internal(format!("SSH exec error: {}", e)))?;
+
+    let mut stdout = String::new();
+    let mut stderr = String::new();
+    let mut exit_code: Option<u32> = None;
+
+    timeout(Duration::from_secs(25), async {
+        while let Some(msg) = channel.wait().await {
+            match msg {
+                ChannelMsg::Data { data } => stdout.push_str(&String::from_utf8_lossy(&data)),
+                ChannelMsg::ExtendedData { data, .. } => stderr.push_str(&String::from_utf8_lossy(&data)),
+                ChannelMsg::ExitStatus { exit_status } => exit_code = Some(exit_status),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .map_err(|_| CommandError::Internal("Timed out scanning remote projects".into()))?;
+
+    if exit_code.unwrap_or(1) != 0 {
+        return Err(CommandError::Internal(format!(
+            "Remote project scan failed: {}",
+            stderr.trim()
+        )));
+    }
+
+    if stdout.contains("__SCC_NO_DIR__") {
+        return Ok(Vec::new());
+    }
+
+    let mut results = Vec::new();
+    for line in stdout.lines() {
+        let parts: Vec<&str> = line.split('\t').collect();
+        if parts.len() < 10 {
+            continue;
+        }
+        results.push(DiscoveredProject {
+            path: parts[0].to_string(),
+            project_root: parts[1].to_string(),
+            name: parts[2].to_string(),
+            stack: parts[3].to_string(),
+            package_mgr: parts[4].to_string(),
+            git_branch: parts[5].to_string(),
+            is_git_repo: parts[6] == "1",
+            has_prisma: parts[7] == "1",
+            recommended_profile: parts[8].to_string(),
+            suggested_pm2_name: parts[9].to_string(),
+        });
+    }
+
+    Ok(results)
+}
+

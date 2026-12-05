@@ -121,6 +121,7 @@ pub fn run() {
         commands::rebuild::create_profile,
         commands::rebuild::update_profile,
         commands::rebuild::delete_profile,
+        commands::rebuild::scan_remote_projects,
         commands::applications::list_applications,
         commands::applications::create_application,
         commands::applications::delete_application,

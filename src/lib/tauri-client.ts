@@ -1653,6 +1653,33 @@ export const syncNginxCloudflareRealIp = async (serverId: string): Promise<strin
   return await invoke('sync_nginx_cloudflare_real_ip', { serverId });
 };
 
+// ==========================================
+// Smart Polyglot Project & Tech-Stack Scanner
+// ==========================================
+
+export interface DiscoveredProject {
+  path: string;
+  project_root: string;
+  name: string;
+  stack: 'turborepo' | 'nextjs' | 'nestjs' | 'vite' | 'node' | 'python' | 'go' | 'rust' | 'docker' | string;
+  package_mgr: string;
+  git_branch: string;
+  is_git_repo: boolean;
+  has_prisma: boolean;
+  recommended_profile: string;
+  suggested_pm2_name: string;
+}
+
+export const scanRemoteProjects = async (
+  serverId: string,
+  basePath?: string
+): Promise<DiscoveredProject[]> => {
+  return await invoke('scan_remote_projects', {
+    serverId,
+    basePath: basePath || null,
+  });
+};
+
 
 
 

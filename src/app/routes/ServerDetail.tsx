@@ -234,7 +234,7 @@ export const ServerDetail: React.FC<ServerDetailProps> = ({
     },
     { 
       id: 'rebuild', 
-      label: 'Rebuild & Deploy', 
+      label: 'CI/CD Pipeline', 
       icon: Rocket, 
       accentColor: 'text-primary', 
       accentBg: 'bg-primary' 

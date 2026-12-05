@@ -4,6 +4,18 @@ All notable changes to **Server Command Center** are documented here. Individual
 
 ---
 
+## [v1.6.0](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.6.0) — 2026-12-05
+*Full notes: [v1.6.0.md](./v1.6.0.md)*
+
+CI/CD Deployment Engine with Polyglot Tech-Stack Auto-Discovery & Brand Logos: Scan /var/www (or any path) to automatically detect Next.js, NestJS, Turborepo, Laravel, PHP, n8n Automation, Vite, Python (FastAPI/Django), Go, Rust, and Docker Compose—with Bun/pnpm/npm/Composer/pip/Cargo detection and zero-downtime pipelines.
+
+### Highlights
+- Smart `/var/www` Tech-Stack Scanner & Brand Logos: Click `Scan /var/www` to auto-detect monorepos, `frontend`/`backend`/`nestjs_backend` subfolders, Laravel/PHP, n8n automation, Python, Go, Rust, and Docker Compose—displaying recognizable tech logos, runtime/package manager (`bun`, `pnpm`, `npm`, `composer`, `pip`, `go`, `cargo`), git branch, and live PM2 matches.
+- 9 New Built-In Polyglot CI/CD Profiles: Added Turborepo, Vite/React SPA, Laravel (Artisan migrate & cache), PHP (Composer & PHP-FPM), n8n Automation, Python (venv + Django), Go (CGO-disabled binary), Rust (`cargo build --release`), and Docker Compose.
+- Unlimited Multi-Service CI/CD Pipeline Grid: Displays all configured & auto-discovered targets in the `CI/CD Pipeline` tab with 1-click deploy, configure, and delete.
+
+---
+
 ## [v1.5.6](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.5.6) — 2026-12-05
 *Full notes: [v1.5.6.md](./v1.5.6.md)*
 

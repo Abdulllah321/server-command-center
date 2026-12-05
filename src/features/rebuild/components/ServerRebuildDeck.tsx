@@ -18,7 +18,10 @@ import {
   Trash2,
   Zap,
   AlertTriangle,
-  RotateCcw
+  RotateCcw,
+  Search,
+  Sparkles,
+  Layers
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -35,19 +38,23 @@ import {
   type Application, 
   type RebuildProfile, 
   type ScheduledRebuild,
+  type DiscoveredProject,
   listApplications, 
   createApplication, 
+  deleteApplication,
   listProfiles, 
   triggerRebuild, 
   abortPipeline,
   scheduleRebuild,
   listScheduledRebuilds,
   cancelScheduledRebuild,
-  runScheduledRebuildNow
+  runScheduledRebuildNow,
+  scanRemoteProjects
 } from '@/lib/tauri-client';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { toast } from 'sonner';
 import { cn } from 'cn';
+import { StackIcon, STACK_META, inferStackFromProfileName } from './StackIcon';
 
 interface ServerRebuildDeckProps {
   serverId: string;
@@ -92,6 +99,14 @@ export const ServerRebuildDeck = ({ serverId }: ServerRebuildDeckProps) => {
   } | null>(null);
   const [stepStatuses, setStepStatuses] = useState<Record<number, StepStatus>>({});
   const [expandedStep, setExpandedStep] = useState<number | null>(null);
+
+  // Smart Remote Project Scanner State (/var/www auto-detect)
+  const [scanModalOpen, setScanModalOpen] = useState(false);
+  const [scanBasePath, setScanBasePath] = useState('/var/www');
+  const [scanningProjects, setScanningProjects] = useState(false);
+  const [discoveredProjects, setDiscoveredProjects] = useState<DiscoveredProject[]>([]);
+  const [selectedScanPaths, setSelectedScanPaths] = useState<string[]>([]);
+  const [settingUpTargets, setSettingUpTargets] = useState(false);
 
   useEffect(() => {
     loadData();
@@ -230,7 +245,7 @@ export const ServerRebuildDeck = ({ serverId }: ServerRebuildDeckProps) => {
     };
   }, [activePipeline?.pipelineId]);
 
-  const handleStartRebuild = async (type: 'frontend' | 'backend', targetApp?: Application) => {
+  const handleStartRebuild = async (type: 'frontend' | 'backend' | 'custom', targetApp?: Application) => {
     try {
       let app = targetApp;
 
@@ -260,18 +275,21 @@ export const ServerRebuildDeck = ({ serverId }: ServerRebuildDeckProps) => {
         await loadData();
       }
 
-      // Pick profile according to current mode
+      // Respect configured profile for custom/polyglot targets; only swap to Direct if Direct Build mode is chosen for JS/TS apps
       let profileId = app.rebuild_profile_id;
-      if (rebuildMode === 'zero_downtime') {
-        const zdProfile = profiles.find(p => 
-          type === 'frontend' 
-            ? p.name.includes('Zero-Downtime') && p.name.includes('Next')
-            : p.name.includes('Zero-Downtime') && p.name.includes('Nest')
-        );
-        if (zdProfile) profileId = zdProfile.id;
-      } else {
-        const directProfile = profiles.find(p => p.name.includes('Direct'));
-        if (directProfile) profileId = directProfile.id;
+      if (!profileId) {
+        const fallback = profiles.find(p =>
+          rebuildMode === 'zero_downtime'
+            ? (type === 'frontend' ? p.name.includes('Zero-Downtime') && p.name.includes('Next') : p.name.includes('Zero-Downtime') && p.name.includes('Nest'))
+            : p.name.includes('Direct')
+        ) || profiles[0];
+        profileId = fallback?.id ?? null;
+      } else if (rebuildMode === 'direct') {
+        const currentProf = profiles.find(p => p.id === profileId);
+        if (currentProf && (currentProf.name.includes('Next') || currentProf.name.includes('Nest'))) {
+          const directProfile = profiles.find(p => p.name.includes('Direct'));
+          if (directProfile) profileId = directProfile.id;
+        }
       }
 
       if (!profileId && profiles.length > 0) {
@@ -352,6 +370,69 @@ export const ServerRebuildDeck = ({ serverId }: ServerRebuildDeckProps) => {
     }
   };
 
+  const handleScanProjects = async (overridePath?: string) => {
+    const targetPath = (overridePath ?? scanBasePath).trim() || '/var/www';
+    setScanningProjects(true);
+    try {
+      const found = await scanRemoteProjects(serverId, targetPath);
+      setDiscoveredProjects(found);
+      const existingPaths = new Set(applications.map((a) => a.repo_path));
+      setSelectedScanPaths(found.filter((p) => !existingPaths.has(p.path)).map((p) => p.path));
+      if (found.length === 0) {
+        toast.info(`No projects found under ${targetPath}`);
+      } else {
+        toast.success(`Detected ${found.length} service(s) under ${targetPath}`);
+      }
+    } catch (err: any) {
+      toast.error('Project scan failed', { description: err?.message || String(err) });
+    } finally {
+      setScanningProjects(false);
+    }
+  };
+
+  const handleSetupDiscoveredTargets = async () => {
+    const chosen = discoveredProjects.filter((p) => selectedScanPaths.includes(p.path));
+    if (chosen.length === 0) {
+      toast.error('Select at least one detected project');
+      return;
+    }
+    setSettingUpTargets(true);
+    try {
+      for (const proj of chosen) {
+        const matchedProfile =
+          profiles.find((pr) => pr.name === proj.recommended_profile) ||
+          profiles.find((pr) => pr.name.toLowerCase().includes(proj.stack.toLowerCase())) ||
+          profiles[0];
+        await createApplication({
+          server_id: serverId,
+          name: proj.name,
+          repo_path: proj.path,
+          pm2_name: proj.suggested_pm2_name || proj.name.replace(/\//g, '-'),
+          branch: proj.git_branch || 'main',
+          package_mgr: proj.package_mgr || 'npm',
+          rebuild_profile_id: matchedProfile?.id,
+        });
+      }
+      await loadData();
+      setScanModalOpen(false);
+      toast.success(`Added ${chosen.length} auto-detected deploy target(s)`);
+    } catch (err: any) {
+      toast.error('Failed to setup targets', { description: err?.message || String(err) });
+    } finally {
+      setSettingUpTargets(false);
+    }
+  };
+
+  const handleDeleteTarget = async (app: Application) => {
+    try {
+      await deleteApplication(app.id);
+      await loadData();
+      toast.success(`Removed target "${app.name}"`);
+    } catch (err: any) {
+      toast.error('Failed to delete target', { description: err?.message || String(err) });
+    }
+  };
+
   const handleSaveConfig = async () => {
     if (!configApp) return;
     try {
@@ -392,7 +473,7 @@ export const ServerRebuildDeck = ({ serverId }: ServerRebuildDeckProps) => {
         <div className="space-y-1">
           <div className="flex items-center gap-2 flex-wrap">
             <Rocket className="h-5 w-5 text-primary" />
-            <h3 className="font-semibold text-base text-foreground">Directory Rebuilder & Deploy Center</h3>
+            <h3 className="font-semibold text-base text-foreground">CI/CD Deployment Engine</h3>
             
             {/* Mode Indicator Badge */}
             <Badge 
@@ -416,7 +497,7 @@ export const ServerRebuildDeck = ({ serverId }: ServerRebuildDeckProps) => {
             </Badge>
           </div>
           <p className="text-xs text-muted-foreground">
-            Automate remote git pull, dependencies, memory-safe compiling, and PM2 process reloads with zero customer interruption.
+            Auto-detect polyglot stacks (Next.js, NestJS, Turborepo, Laravel, PHP, n8n, Python, Go, Rust, Docker) under <code>/var/www</code> and run zero-downtime CI/CD pipelines.
           </p>
         </div>
 
@@ -465,6 +546,21 @@ export const ServerRebuildDeck = ({ serverId }: ServerRebuildDeckProps) => {
           >
             <Clock className="h-3.5 w-3.5 text-primary" />
             Schedule Nightly Deploy
+          </Button>
+
+          <Button
+            variant="outline"
+            size="sm"
+            className="border-indigo-500/40 bg-indigo-500/10 text-indigo-300 hover:bg-indigo-500/20 text-xs shrink-0 gap-1.5"
+            onClick={() => {
+              setScanModalOpen(true);
+              if (discoveredProjects.length === 0) {
+                handleScanProjects(scanBasePath);
+              }
+            }}
+          >
+            <Search className="h-3.5 w-3.5" />
+            Scan /var/www
           </Button>
 
           <Button
@@ -800,6 +896,132 @@ export const ServerRebuildDeck = ({ serverId }: ServerRebuildDeckProps) => {
           </div>
         </div>
       </div>
+
+      {/* Polyglot / Auto-Discovered Multi-Service Targets (Turborepo, NestJS, Python, Go, Rust, Docker, etc.) */}
+      {(() => {
+        const extraApps = applications.filter(
+          (a) => a.id !== frontendApp?.id && a.id !== backendApp?.id
+        );
+        if (extraApps.length === 0) return null;
+        return (
+          <div className="space-y-3">
+            <div className="flex items-center justify-between">
+              <h4 className="text-xs font-semibold uppercase tracking-wider text-indigo-400 flex items-center gap-1.5">
+                <Layers className="w-3.5 h-3.5" />
+                Project &amp; Multi-Stack Targets ({extraApps.length})
+              </h4>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              {extraApps.map((app) => {
+                const prof = profiles.find((p) => p.id === app.rebuild_profile_id);
+                const stackKey = inferStackFromProfileName(prof?.name, app.repo_path || app.name);
+                const meta = STACK_META[stackKey] || STACK_META.node;
+                return (
+                  <div
+                    key={app.id}
+                    className="p-6 rounded-2xl border border-border bg-card/90 hover:border-indigo-500/40 transition-all duration-300 shadow-xl flex flex-col justify-between gap-5"
+                  >
+                    <div className="space-y-4">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className={cn("w-10 h-10 rounded-xl border flex items-center justify-center shrink-0", meta.bgClass, meta.colorClass)}>
+                            <StackIcon stack={stackKey} className="h-5 w-5" />
+                          </div>
+                          <div className="min-w-0">
+                            <h4 className="font-semibold text-sm text-foreground flex items-center gap-2 flex-wrap">
+                              <span className="truncate">{app.name}</span>
+                              <Badge variant="outline" className={cn("text-[10px] font-medium", meta.bgClass, meta.colorClass)}>
+                                {meta.label}
+                              </Badge>
+                            </h4>
+                            <div className="text-xs text-muted-foreground font-mono flex items-center gap-1.5 mt-0.5 truncate">
+                              <Folder className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                              <span className="truncate">{app.repo_path || '/var/www'}</span>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1 shrink-0">
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="h-8 w-8 text-muted-foreground hover:text-foreground"
+                            title="Configure Target"
+                            onClick={() =>
+                              setConfigApp({
+                                id: app.id,
+                                type: 'custom',
+                                name: app.name,
+                                repo_path: app.repo_path || '/var/www/',
+                                pm2_name: app.pm2_name || app.name,
+                                branch: app.branch || 'main',
+                                package_mgr: app.package_mgr || 'npm',
+                                profile_id: app.rebuild_profile_id || profiles[0]?.id,
+                              })
+                            }
+                          >
+                            <Settings2 className="h-4 w-4" />
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="h-8 w-8 text-muted-foreground hover:text-rose-400"
+                            title="Delete Target"
+                            onClick={() => handleDeleteTarget(app)}
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </Button>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-2 p-3.5 rounded-xl bg-muted/40 border border-border text-xs">
+                        <div>
+                          <span className="text-[10px] text-muted-foreground uppercase font-mono">Branch</span>
+                          <p className="font-mono text-foreground font-medium truncate">{app.branch || 'main'}</p>
+                        </div>
+                        <div>
+                          <span className="text-[10px] text-muted-foreground uppercase font-mono">Runtime / Mgr</span>
+                          <p className="font-mono text-foreground font-medium uppercase truncate">{app.package_mgr || 'npm'}</p>
+                        </div>
+                        <div>
+                          <span className="text-[10px] text-muted-foreground uppercase font-mono">Process</span>
+                          <p className="font-mono text-foreground font-medium truncate">{app.pm2_name || app.name}</p>
+                        </div>
+                      </div>
+
+                      {prof && prof.steps.length > 0 && (
+                        <div className="space-y-1.5">
+                          <span className="text-[11px] font-medium text-muted-foreground">
+                            Pipeline ({prof.name}):
+                          </span>
+                          <div className="flex items-center gap-1.5 flex-wrap text-[11px] font-mono text-muted-foreground">
+                            {prof.steps.map((st, idx) => (
+                              <span key={idx} className="px-2 py-0.5 rounded bg-muted border border-border text-foreground">
+                                {st.label}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-2 pt-2">
+                      <Button
+                        size="default"
+                        className="flex-1 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold shadow-md flex items-center justify-center gap-2"
+                        onClick={() => handleStartRebuild('custom', app)}
+                      >
+                        <Rocket className="h-4 w-4" />
+                        Rebuild {app.name}
+                      </Button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Schedule Nightly / Custom Rebuild Modal */}
       <Dialog open={scheduleModalOpen} onOpenChange={setScheduleModalOpen}>
@@ -1160,6 +1382,143 @@ export const ServerRebuildDeck = ({ serverId }: ServerRebuildDeckProps) => {
           </DialogContent>
         </Dialog>
       )}
+
+      {/* Smart Remote Project & Tech-Stack Scanner Modal */}
+      <Dialog open={scanModalOpen} onOpenChange={setScanModalOpen}>
+        <DialogContent className="max-w-3xl max-h-[85vh] flex flex-col bg-card border-border text-foreground">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-base">
+              <Sparkles className="h-4 w-4 text-indigo-400" />
+              Auto-Detect Projects &amp; Tech Stack
+            </DialogTitle>
+            <DialogDescription className="text-xs text-muted-foreground">
+              Scans your server directories (e.g. <code>/var/www/*</code>) for Turborepo, Next.js, NestJS, Vite, Python (FastAPI/Django), Go, Rust, and Docker Compose—matching live PM2 processes automatically.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <Input
+              value={scanBasePath}
+              onChange={(e) => setScanBasePath(e.target.value)}
+              placeholder="/var/www"
+              className="flex-1 h-8 text-xs font-mono bg-background"
+            />
+            {['/var/www', '/opt', '/srv'].map((presetPath) => (
+              <button
+                key={presetPath}
+                type="button"
+                onClick={() => {
+                  setScanBasePath(presetPath);
+                  handleScanProjects(presetPath);
+                }}
+                className="px-2 py-1 rounded border border-border bg-muted/40 hover:bg-muted text-[11px] font-mono"
+              >
+                {presetPath}
+              </button>
+            ))}
+            <Button
+              type="button"
+              size="sm"
+              disabled={scanningProjects}
+              onClick={() => handleScanProjects()}
+              className="h-8 text-xs gap-1.5 bg-indigo-600 hover:bg-indigo-500 text-white"
+            >
+              {scanningProjects ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Search className="w-3.5 h-3.5" />}
+              Scan Server
+            </Button>
+          </div>
+
+          <div className="flex-1 overflow-y-auto space-y-2 py-3 pr-1">
+            {scanningProjects ? (
+              <div className="py-12 text-center text-xs text-muted-foreground flex flex-col items-center gap-2">
+                <Loader2 className="w-6 h-6 animate-spin text-indigo-400" />
+                <span>Analyzing directories, package manifests, git branches, and PM2 processes...</span>
+              </div>
+            ) : discoveredProjects.length === 0 ? (
+              <div className="py-10 text-center text-xs text-muted-foreground border border-dashed border-border rounded-xl">
+                No projects detected yet under <code>{scanBasePath}</code>. Try another base path or click Scan Server.
+              </div>
+            ) : (
+              discoveredProjects.map((proj) => {
+                const alreadyAdded = applications.some((a) => a.repo_path === proj.path);
+                const checked = selectedScanPaths.includes(proj.path);
+                return (
+                  <label
+                    key={proj.path}
+                    className={`flex items-start justify-between gap-3 p-3 rounded-xl border cursor-pointer transition-colors ${
+                      checked
+                        ? 'border-indigo-500/50 bg-indigo-500/10'
+                        : 'border-border bg-background/50 hover:bg-muted/30'
+                    }`}
+                  >
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        disabled={alreadyAdded}
+                        onChange={() => {
+                          setSelectedScanPaths((prev) =>
+                            checked ? prev.filter((x) => x !== proj.path) : [...prev, proj.path]
+                          );
+                        }}
+                        className="mt-1 rounded border-border"
+                      />
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {(() => {
+                            const sm = STACK_META[proj.stack.toLowerCase()] || STACK_META.node;
+                            return (
+                              <span className={cn("inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-mono", sm.bgClass, sm.colorClass)}>
+                                <StackIcon stack={proj.stack} className="w-3 h-3" />
+                                {sm.label}
+                              </span>
+                            );
+                          })()}
+                          <span className="font-semibold text-xs text-foreground">{proj.name}</span>
+                          <Badge variant="outline" className="text-[10px] uppercase font-mono">
+                            {proj.package_mgr}
+                          </Badge>
+                          {proj.has_prisma && (
+                            <Badge variant="outline" className="text-[10px] border-emerald-500/40 text-emerald-400">
+                              Prisma
+                            </Badge>
+                          )}
+                          {alreadyAdded && (
+                            <Badge variant="outline" className="text-[10px] border-sky-500/40 text-sky-400">
+                              Already Added
+                            </Badge>
+                          )}
+                        </div>
+                        <p className="text-[11px] font-mono text-muted-foreground truncate">{proj.path}</p>
+                        <p className="text-[10px] text-muted-foreground">
+                          Profile: <span className="text-foreground">{proj.recommended_profile}</span> • Branch:{' '}
+                          <span className="font-mono text-foreground">{proj.git_branch}</span> • PM2/Svc:{' '}
+                          <span className="font-mono text-foreground">{proj.suggested_pm2_name}</span>
+                        </p>
+                      </div>
+                    </div>
+                  </label>
+                );
+              })
+            )}
+          </div>
+
+          <DialogFooter className="border-t border-border pt-3">
+            <Button variant="outline" size="sm" onClick={() => setScanModalOpen(false)}>
+              Close
+            </Button>
+            <Button
+              size="sm"
+              disabled={settingUpTargets || selectedScanPaths.length === 0}
+              onClick={handleSetupDiscoveredTargets}
+              className="bg-indigo-600 hover:bg-indigo-500 text-white gap-1.5"
+            >
+              {settingUpTargets && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              Setup Selected Targets ({selectedScanPaths.length})
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 };
