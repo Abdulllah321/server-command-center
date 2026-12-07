@@ -4,6 +4,18 @@ All notable changes to **Server Command Center** are documented here. Individual
 
 ---
 
+## [v1.6.2](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.6.2) — 2026-12-07
+*Full notes: [v1.6.2.md](./v1.6.2.md)*
+
+1-Click Live -> Staging Database Sync: Dump your live PostgreSQL or MySQL database, stream it securely over SSH, take an automatic pre-sync Staging safety backup, and restore onto Staging (with optional table exclusions & post-sync SQL) in one click.
+
+### Highlights
+- Live -> Staging DB Sync (`Databases -> Live -> Staging`): Pick any Source (Live) server + database and Target (Staging) server + database across PostgreSQL or MySQL/MariaDB.
+- Pre-Sync Staging Safety Backup & Clean Recreate: Automatically saves `/var/backups/pre_sync_<target_db>_<ts>.sql.gz` on Staging before cleanly dropping/recreating and restoring the live snapshot.
+- Exclude Tables & Post-Sync SQL: Skip heavy audit/log tables and run optional post-sync SQL (e.g. resetting staging URLs or test credentials) right after restore.
+
+---
+
 ## [v1.6.1](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.6.1) — 2026-12-05
 *Full notes: [v1.6.1.md](./v1.6.1.md)*
 

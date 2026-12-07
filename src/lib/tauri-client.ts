@@ -1698,6 +1698,44 @@ export const convertRepoRemoteToSsh = async (
   return await invoke('convert_repo_remote_to_ssh', { serverId, repoPath });
 };
 
+// ==========================================
+// 1-Click Live -> Staging Database Sync
+// ==========================================
+
+export interface SyncDbToStagingOptions {
+  source_server_id: string;
+  target_server_id: string;
+  engine: 'postgres' | 'mysql';
+  source_db: string;
+  target_db: string;
+  source_user?: string;
+  source_password?: string;
+  source_host?: string;
+  source_port?: number;
+  target_user?: string;
+  target_password?: string;
+  target_host?: string;
+  target_port?: number;
+  create_staging_safety_backup?: boolean;
+  drop_and_recreate_target?: boolean;
+  exclude_tables?: string[];
+  post_sync_sql?: string;
+}
+
+export interface SyncDbToStagingResult {
+  success: boolean;
+  bytes_transferred: number;
+  safety_backup_path?: string | null;
+  duration_ms: number;
+  logs: string[];
+}
+
+export const syncLiveDbToStaging = async (
+  options: SyncDbToStagingOptions
+): Promise<SyncDbToStagingResult> => {
+  return await invoke('sync_live_db_to_staging', { options });
+};
+
 
 
 

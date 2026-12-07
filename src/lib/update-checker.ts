@@ -4,7 +4,7 @@
  * Powered by Falah Tech (falah-tech.com)
  */
 
-export const APP_VERSION = '1.6.1';
+export const APP_VERSION = '1.6.2';
 export const GITHUB_REPO = 'Abdulllah321/server-command-center';
 
 export interface DocumentedRelease {
@@ -16,6 +16,14 @@ export interface DocumentedRelease {
 }
 
 export const DOCUMENTED_CHANGELOGS: Record<string, DocumentedRelease> = {
+  'v1.6.2': {
+    summary: '1-Click Live -> Staging Database Sync: Dump your live PostgreSQL or MySQL database, stream it securely over SSH, take an automatic pre-sync Staging safety backup, and restore onto Staging (with optional table exclusions & post-sync SQL) in one click.',
+    highlights: [
+      'Live -> Staging DB Sync (`Databases -> Live -> Staging`): Pick any Source (Live) server + database and Target (Staging) server + database across PostgreSQL or MySQL/MariaDB.',
+      'Pre-Sync Staging Safety Backup & Clean Recreate: Automatically saves `/var/backups/pre_sync_<target_db>_<ts>.sql.gz` on Staging before cleanly dropping/recreating and restoring the live snapshot.',
+      'Exclude Tables & Post-Sync SQL: Skip heavy audit/log tables and run optional post-sync SQL (e.g. resetting staging URLs or test credentials) right after restore.'
+    ]
+  },
   'v1.6.1': {
     summary: '1-Click GitHub Private Repo Auth & Deploy Key Fix: Eliminates "Invalid username or token / Password authentication is not supported" failures during CI/CD pulls via server-side GitHub PAT (~/.git-credentials) or SSH Deploy Key setup + inline error quick-fix.',
     highlights: [

@@ -78,6 +78,7 @@ import { InsertRowModal, ImportDataModal, QuickResultChart } from './DatabaseImp
 import { RelationalReportBuilder } from './RelationalReportBuilder';
 import { SchemaDiffView } from './SchemaDiffView';
 import { DbUsersRolesView } from './DbUsersRolesView';
+import { LiveToStagingSyncView } from './LiveToStagingSyncView';
 import { exportRowsToXlsx } from '../utils/excelExport';
 import { toast } from 'sonner';
 
@@ -249,7 +250,7 @@ interface QueryTabItem {
 }
 
 export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOnline }) => {
-  const [activeTab, setActiveTab] = useState<'query' | 'structure' | 'erd' | 'report' | 'diff' | 'users' | 'redis_keys' | 'connections' | 'schema'>('query');
+  const [activeTab, setActiveTab] = useState<'query' | 'structure' | 'erd' | 'report' | 'diff' | 'sync_staging' | 'users' | 'redis_keys' | 'connections' | 'schema'>('query');
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [showSidebar, setShowSidebar] = useState<boolean>(true);
   const [engine, setEngine] = useState<DatabaseEngine>('postgres');
@@ -1737,6 +1738,15 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
                 >
                   <Diff className="w-3.5 h-3.5 text-amber-400" />
                   <span>Schema Diff</span>
+                </Button>
+                <Button
+                  variant={activeTab === 'sync_staging' ? 'default' : 'ghost'}
+                  size="sm"
+                  onClick={() => setActiveTab('sync_staging')}
+                  className="text-xs h-7 gap-1.5"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>Live → Staging</span>
                 </Button>
               </>
             )}
@@ -3426,6 +3436,20 @@ export const DatabaseManager: React.FC<DatabaseManagerProps> = ({ serverId, isOn
               database={selectedDb}
               credentials={buildCurrentCreds()}
               onRunMutation={executeMutationAndRefresh}
+            />
+          </div>
+        )}
+
+        {/* ======================================================== */}
+        {/* TAB 10: 1-CLICK LIVE -> STAGING DATABASE SYNC             */}
+        {/* ======================================================== */}
+        {activeTab === 'sync_staging' && (
+          <div className="flex-1 overflow-auto min-h-0">
+            <LiveToStagingSyncView
+              serverId={serverId}
+              engine={engine}
+              currentDb={selectedDb}
+              credentials={buildCurrentCreds()}
             />
           </div>
         )}

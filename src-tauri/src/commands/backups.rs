@@ -5470,6 +5470,531 @@ pub async fn run_all_server_backups_now(
     Ok(results)
 }
 
+#[derive(Clone, Deserialize)]
+pub struct SyncDbToStagingOptions {
+    pub source_server_id: String,
+    pub target_server_id: String,
+    pub engine: String, // "postgres" | "mysql"
+    pub source_db: String,
+    pub target_db: String,
+    pub source_user: Option<String>,
+    pub source_password: Option<String>,
+    pub source_host: Option<String>,
+    pub source_port: Option<u16>,
+    pub target_user: Option<String>,
+    pub target_password: Option<String>,
+    pub target_host: Option<String>,
+    pub target_port: Option<u16>,
+    pub create_staging_safety_backup: Option<bool>,
+    pub drop_and_recreate_target: Option<bool>,
+    pub exclude_tables: Option<Vec<String>>,
+    pub post_sync_sql: Option<String>,
+}
+
+impl std::fmt::Debug for SyncDbToStagingOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SyncDbToStagingOptions")
+            .field("source_server_id", &self.source_server_id)
+            .field("target_server_id", &self.target_server_id)
+            .field("engine", &self.engine)
+            .field("source_db", &self.source_db)
+            .field("target_db", &self.target_db)
+            .field("source_password", &"[REDACTED]")
+            .field("target_password", &"[REDACTED]")
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncDbToStagingResult {
+    pub success: bool,
+    pub bytes_transferred: u64,
+    pub safety_backup_path: Option<String>,
+    pub duration_ms: u64,
+    pub logs: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct DbSyncProgressEvent {
+    step: String,
+    message: String,
+}
+
+fn validate_safe_db_ident(name: &str, label: &str) -> CommandResult<String> {
+    let clean = name.trim();
+    if clean.is_empty()
+        || !clean
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+    {
+        return Err(CommandError::Validation(format!(
+            "Invalid {}: '{}'",
+            label, name
+        )));
+    }
+    Ok(clean.to_string())
+}
+
+#[tauri::command]
+pub async fn sync_live_db_to_staging(
+    state: tauri::State<'_, AppState>,
+    app_handle: tauri::AppHandle,
+    mut options: SyncDbToStagingOptions,
+) -> CommandResult<SyncDbToStagingResult> {
+    use tauri::Emitter;
+    let start_time = Instant::now();
+
+    let engine = options.engine.trim().to_lowercase();
+    if engine != "postgres" && engine != "mysql" {
+        return Err(CommandError::Validation(
+            "Live -> Staging DB Sync currently supports 'postgres' and 'mysql'".into(),
+        ));
+    }
+
+    let source_db = validate_safe_db_ident(&options.source_db, "source database")?;
+    let target_db = validate_safe_db_ident(&options.target_db, "target database")?;
+    if options.source_server_id.trim().is_empty() || options.target_server_id.trim().is_empty() {
+        return Err(CommandError::Validation(
+            "Source and Target server IDs are required".into(),
+        ));
+    }
+    if options.source_server_id == options.target_server_id && source_db == target_db {
+        return Err(CommandError::Validation(
+            "Source and Target cannot be the exact same database on the same server".into(),
+        ));
+    }
+
+    let create_safety = options.create_staging_safety_backup.unwrap_or(true);
+    let drop_recreate = options.drop_and_recreate_target.unwrap_or(true);
+    let excluded: Vec<String> = options
+        .exclude_tables
+        .clone()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|t| validate_safe_db_ident(&t, "exclude table").ok())
+        .collect();
+
+    let mut logs: Vec<String> = Vec::new();
+    let emit_step = |step: &str, msg: &str, logs: &mut Vec<String>| {
+        logs.push(format!("[{}] {}", step, msg));
+        let _ = app_handle.emit(
+            "db-sync://progress",
+            DbSyncProgressEvent {
+                step: step.to_string(),
+                message: msg.to_string(),
+            },
+        );
+    };
+
+    let sync_id = Uuid::new_v4().to_string();
+    let src_dump_remote = format!("/tmp/scc_sync_src_{}.sql.gz", sync_id);
+    let tgt_dump_remote = format!("/tmp/scc_sync_tgt_{}.sql.gz", sync_id);
+
+    // 1. Dump Source (Live) DB -> gzip on Source server
+    emit_step("dumping", &format!("Dumping live {} database '{}'...", engine, source_db), &mut logs);
+
+    let src_sudo = resolve_sudo_context(&state.db, &options.source_server_id)?;
+    let src_session_arc = state
+        .session_manager
+        .get_or_connect(options.source_server_id.clone(), state.db.clone(), app_handle.clone())
+        .await?;
+
+    let src_user = options.source_user.as_deref().map(|s| s.trim()).filter(|s| !s.is_empty());
+    let src_host = options.source_host.as_deref().map(|s| s.trim()).filter(|s| !s.is_empty());
+    let src_port = options.source_port;
+    let src_pw = options.source_password.take().unwrap_or_default();
+
+    let dump_script = if engine == "postgres" {
+        let mut excl_flags = String::new();
+        for t in &excluded {
+            excl_flags.push_str(&format!(" --exclude-table={}", t));
+        }
+        let host_flag = src_host.map(|h| format!(" -h {}", h)).unwrap_or_default();
+        let port_flag = src_port.map(|p| format!(" -p {}", p)).unwrap_or_default();
+        let user_flag = src_user.map(|u| format!(" -U {}", u)).unwrap_or_default();
+        let pw_b64 = base64::engine::general_purpose::STANDARD.encode(src_pw.as_bytes());
+        format!(
+            r#"
+set -e
+PG_PW=$(echo "{pw_b64}" | base64 -d)
+export PGPASSWORD="$PG_PW"
+if [ -n "{user_flag}" ] || [ -n "{host_flag}" ]; then
+  pg_dump --no-owner --no-acl{host_flag}{port_flag}{user_flag}{excl_flags} "{source_db}" | gzip -c > "{src_dump_remote}"
+else
+  sudo -u postgres pg_dump --no-owner --no-acl{excl_flags} "{source_db}" | gzip -c > "{src_dump_remote}"
+fi
+chmod 600 "{src_dump_remote}"
+"#,
+            pw_b64 = pw_b64,
+            host_flag = host_flag,
+            port_flag = port_flag,
+            user_flag = user_flag,
+            excl_flags = excl_flags,
+            source_db = source_db,
+            src_dump_remote = src_dump_remote
+        )
+    } else {
+        let mut excl_flags = String::new();
+        for t in &excluded {
+            excl_flags.push_str(&format!(" --ignore-table={}.{}", source_db, t));
+        }
+        let host_flag = src_host.map(|h| format!(" -h {}", h)).unwrap_or_default();
+        let port_flag = src_port.map(|p| format!(" -P {}", p)).unwrap_or_default();
+        let user_flag = src_user.map(|u| format!(" -u {}", u)).unwrap_or_else(|| " -u root".into());
+        let pw_b64 = base64::engine::general_purpose::STANDARD.encode(src_pw.as_bytes());
+        format!(
+            r#"
+set -e
+MY_PW=$(echo "{pw_b64}" | base64 -d)
+if [ -n "$MY_PW" ]; then
+  export MYSQL_PWD="$MY_PW"
+fi
+mysqldump --single-transaction --routines --triggers{host_flag}{port_flag}{user_flag}{excl_flags} "{source_db}" | gzip -c > "{src_dump_remote}"
+chmod 600 "{src_dump_remote}"
+"#,
+            pw_b64 = pw_b64,
+            host_flag = host_flag,
+            port_flag = port_flag,
+            user_flag = user_flag,
+            excl_flags = excl_flags,
+            source_db = source_db,
+            src_dump_remote = src_dump_remote
+        )
+    };
+
+    let dump_b64 = base64::engine::general_purpose::STANDARD.encode(dump_script.as_bytes());
+    let dump_exec = format!("echo \"{}\" | base64 -d | bash", dump_b64);
+    {
+        let mut src_sess = src_session_arc.lock().await;
+        let out = exec_ssh_command_full(&mut src_sess, &dump_exec, Duration::from_secs(300)).await?;
+        if out.exit_status.unwrap_or(1) != 0 {
+            let _ = exec_ssh_command_full(&mut src_sess, &format!("rm -f \"{}\"", src_dump_remote), Duration::from_secs(10)).await;
+            return Err(CommandError::Internal(format!(
+                "Live DB dump failed: {}",
+                crate::secrets::redact::redact_secrets(out.stderr.trim())
+            )));
+        }
+    }
+
+    // 2. Stream compressed dump to a local temporary file
+    emit_step("transferring", "Streaming compressed snapshot from Live server...", &mut logs);
+    let local_tmp = tempfile::NamedTempFile::new()
+        .map_err(|e| CommandError::Internal(format!("Failed to create local temp file: {}", e)))?;
+    let local_tmp_path = local_tmp.path().to_path_buf();
+
+    let bytes_transferred = {
+        let mut f = tokio::fs::File::create(&local_tmp_path)
+            .await
+            .map_err(|e| CommandError::Internal(format!("Failed to open temp file: {}", e)))?;
+        let mut src_sess = src_session_arc.lock().await;
+        let res = stream_privileged_file(&mut src_sess, &src_sudo, &src_dump_remote, &mut f, Duration::from_secs(300)).await;
+        let _ = exec_ssh_command_full(&mut src_sess, &format!("rm -f \"{}\"", src_dump_remote), Duration::from_secs(10)).await;
+        res?
+    };
+    emit_step(
+        "transferring",
+        &format!("Downloaded {:.2} MB compressed dump", (bytes_transferred as f64) / (1024.0 * 1024.0)),
+        &mut logs,
+    );
+
+    // 3. Connect to Target (Staging) Server
+    let tgt_session_arc = state
+        .session_manager
+        .get_or_connect(options.target_server_id.clone(), state.db.clone(), app_handle.clone())
+        .await?;
+
+    let tgt_user = options.target_user.as_deref().map(|s| s.trim()).filter(|s| !s.is_empty());
+    let tgt_host = options.target_host.as_deref().map(|s| s.trim()).filter(|s| !s.is_empty());
+    let tgt_port = options.target_port;
+    let tgt_pw = options.target_password.take().unwrap_or_default();
+    let tgt_pw_b64 = base64::engine::general_purpose::STANDARD.encode(tgt_pw.as_bytes());
+
+    // Optional Safety Backup of Staging DB before overwrite
+    let mut safety_backup_path: Option<String> = None;
+    if create_safety {
+        let ts = chrono::Utc::now().format("%Y%m%d_%H%M%S");
+        let safety_file = format!("/var/backups/pre_sync_{}_{}.sql.gz", target_db, ts);
+        emit_step("safety_backup", &format!("Creating pre-sync Staging safety backup at {}...", safety_file), &mut logs);
+        let safety_script = if engine == "postgres" {
+            let host_flag = tgt_host.map(|h| format!(" -h {}", h)).unwrap_or_default();
+            let port_flag = tgt_port.map(|p| format!(" -p {}", p)).unwrap_or_default();
+            let user_flag = tgt_user.map(|u| format!(" -U {}", u)).unwrap_or_default();
+            format!(
+                r#"
+mkdir -p /var/backups
+PG_PW=$(echo "{pw_b64}" | base64 -d)
+export PGPASSWORD="$PG_PW"
+if [ -n "{user_flag}" ] || [ -n "{host_flag}" ]; then
+  pg_dump --no-owner --no-acl{host_flag}{port_flag}{user_flag} "{target_db}" 2>/dev/null | gzip -c > "{safety_file}" || rm -f "{safety_file}"
+else
+  sudo -u postgres pg_dump --no-owner --no-acl "{target_db}" 2>/dev/null | gzip -c > "{safety_file}" || rm -f "{safety_file}"
+fi
+[ -s "{safety_file}" ] && echo "SAFETY_OK" || rm -f "{safety_file}"
+"#,
+                pw_b64 = tgt_pw_b64,
+                host_flag = host_flag,
+                port_flag = port_flag,
+                user_flag = user_flag,
+                target_db = target_db,
+                safety_file = safety_file
+            )
+        } else {
+            let host_flag = tgt_host.map(|h| format!(" -h {}", h)).unwrap_or_default();
+            let port_flag = tgt_port.map(|p| format!(" -P {}", p)).unwrap_or_default();
+            let user_flag = tgt_user.map(|u| format!(" -u {}", u)).unwrap_or_else(|| " -u root".into());
+            format!(
+                r#"
+mkdir -p /var/backups
+MY_PW=$(echo "{pw_b64}" | base64 -d)
+if [ -n "$MY_PW" ]; then export MYSQL_PWD="$MY_PW"; fi
+mysqldump --single-transaction{host_flag}{port_flag}{user_flag} "{target_db}" 2>/dev/null | gzip -c > "{safety_file}" || rm -f "{safety_file}"
+[ -s "{safety_file}" ] && echo "SAFETY_OK" || rm -f "{safety_file}"
+"#,
+                pw_b64 = tgt_pw_b64,
+                host_flag = host_flag,
+                port_flag = port_flag,
+                user_flag = user_flag,
+                target_db = target_db,
+                safety_file = safety_file
+            )
+        };
+        let s_b64 = base64::engine::general_purpose::STANDARD.encode(safety_script.as_bytes());
+        let mut tgt_sess = tgt_session_arc.lock().await;
+        if let Ok(out) = exec_ssh_command_full(&mut tgt_sess, &format!("echo \"{}\" | base64 -d | bash", s_b64), Duration::from_secs(180)).await {
+            if out.exit_status == Some(0) && out.stdout.contains("SAFETY_OK") {
+                safety_backup_path = Some(safety_file);
+            }
+        }
+    }
+
+    // 4. Upload local dump to Target server via SSH stdin stream
+    emit_step("restoring", "Uploading snapshot to Staging server and restoring...", &mut logs);
+    {
+        use tokio::io::AsyncReadExt;
+        let mut f = tokio::fs::File::open(&local_tmp_path)
+            .await
+            .map_err(|e| CommandError::Internal(format!("Failed to read local temp dump: {}", e)))?;
+        let mut tgt_sess = tgt_session_arc.lock().await;
+        let mut channel = tgt_sess
+            .channel_open_session()
+            .await
+            .map_err(|e| CommandError::Internal(format!("SSH upload channel error: {}", e)))?;
+        channel
+            .exec(true, format!("cat > \"{}\" && chmod 600 \"{}\"", tgt_dump_remote, tgt_dump_remote))
+            .await
+            .map_err(|e| CommandError::Internal(format!("SSH upload exec error: {}", e)))?;
+
+        let mut buf = vec![0u8; 65536];
+        loop {
+            let n = f
+                .read(&mut buf)
+                .await
+                .map_err(|e| CommandError::Internal(format!("Local temp read error: {}", e)))?;
+            if n == 0 {
+                break;
+            }
+            channel
+                .data(&buf[..n])
+                .await
+                .map_err(|e| CommandError::Internal(format!("SSH upload write error: {}", e)))?;
+        }
+        channel
+            .eof()
+            .await
+            .map_err(|e| CommandError::Internal(format!("SSH upload EOF error: {}", e)))?;
+
+        let mut upload_exit: Option<u32> = None;
+        let _ = timeout(Duration::from_secs(60), async {
+            while let Some(msg) = channel.wait().await {
+                if let russh::ChannelMsg::ExitStatus { exit_status } = msg {
+                    upload_exit = Some(exit_status);
+                }
+            }
+        })
+        .await;
+        if upload_exit.unwrap_or(1) != 0 {
+            return Err(CommandError::Internal("Failed to upload snapshot to Staging server".into()));
+        }
+    }
+
+    // Drop/Recreate & Restore on Staging
+    let post_sql_b64 = options
+        .post_sync_sql
+        .as_deref()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(|s| base64::engine::general_purpose::STANDARD.encode(s.as_bytes()))
+        .unwrap_or_default();
+
+    let restore_script = if engine == "postgres" {
+        let host_flag = tgt_host.map(|h| format!(" -h {}", h)).unwrap_or_default();
+        let port_flag = tgt_port.map(|p| format!(" -p {}", p)).unwrap_or_default();
+        let user_flag = tgt_user.map(|u| format!(" -U {}", u)).unwrap_or_default();
+        let drop_block = if drop_recreate {
+            format!(
+                r#"
+if [ -n "{user_flag}" ] || [ -n "{host_flag}" ]; then
+  psql{host_flag}{port_flag}{user_flag} -d postgres -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{target_db}' AND pid <> pg_backend_pid();" >/dev/null 2>&1 || true
+  psql{host_flag}{port_flag}{user_flag} -d postgres -c "DROP DATABASE IF EXISTS \"{target_db}\";"
+  psql{host_flag}{port_flag}{user_flag} -d postgres -c "CREATE DATABASE \"{target_db}\";"
+else
+  sudo -u postgres psql -d postgres -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{target_db}' AND pid <> pg_backend_pid();" >/dev/null 2>&1 || true
+  sudo -u postgres psql -d postgres -c "DROP DATABASE IF EXISTS \"{target_db}\";"
+  sudo -u postgres psql -d postgres -c "CREATE DATABASE \"{target_db}\";"
+fi
+"#,
+                host_flag = host_flag,
+                port_flag = port_flag,
+                user_flag = user_flag,
+                target_db = target_db
+            )
+        } else {
+            String::new()
+        };
+
+        let post_block = if !post_sql_b64.is_empty() {
+            format!(
+                r#"
+POST_SQL=$(echo "{post_sql_b64}" | base64 -d)
+if [ -n "{user_flag}" ] || [ -n "{host_flag}" ]; then
+  printf "%s\n" "$POST_SQL" | psql{host_flag}{port_flag}{user_flag} -v ON_ERROR_STOP=1 -d "{target_db}"
+else
+  printf "%s\n" "$POST_SQL" | sudo -u postgres psql -v ON_ERROR_STOP=1 -d "{target_db}"
+fi
+"#,
+                post_sql_b64 = post_sql_b64,
+                host_flag = host_flag,
+                port_flag = port_flag,
+                user_flag = user_flag,
+                target_db = target_db
+            )
+        } else {
+            String::new()
+        };
+
+        format!(
+            r#"
+set -e
+PG_PW=$(echo "{pw_b64}" | base64 -d)
+export PGPASSWORD="$PG_PW"
+{drop_block}
+if [ -n "{user_flag}" ] || [ -n "{host_flag}" ]; then
+  gunzip -c "{tgt_dump_remote}" | psql{host_flag}{port_flag}{user_flag} -d "{target_db}" >/dev/null
+else
+  gunzip -c "{tgt_dump_remote}" | sudo -u postgres psql -d "{target_db}" >/dev/null
+fi
+{post_block}
+rm -f "{tgt_dump_remote}"
+echo "SYNC_RESTORE_OK"
+"#,
+            pw_b64 = tgt_pw_b64,
+            drop_block = drop_block,
+            host_flag = host_flag,
+            port_flag = port_flag,
+            user_flag = user_flag,
+            tgt_dump_remote = tgt_dump_remote,
+            target_db = target_db,
+            post_block = post_block
+        )
+    } else {
+        let host_flag = tgt_host.map(|h| format!(" -h {}", h)).unwrap_or_default();
+        let port_flag = tgt_port.map(|p| format!(" -P {}", p)).unwrap_or_default();
+        let user_flag = tgt_user.map(|u| format!(" -u {}", u)).unwrap_or_else(|| " -u root".into());
+        let drop_block = if drop_recreate {
+            format!(
+                r#"mysql{host_flag}{port_flag}{user_flag} -e "DROP DATABASE IF EXISTS \`{target_db}\`; CREATE DATABASE \`{target_db}\`;""#,
+                host_flag = host_flag,
+                port_flag = port_flag,
+                user_flag = user_flag,
+                target_db = target_db
+            )
+        } else {
+            format!(
+                r#"mysql{host_flag}{port_flag}{user_flag} -e "CREATE DATABASE IF NOT EXISTS \`{target_db}\`;""#,
+                host_flag = host_flag,
+                port_flag = port_flag,
+                user_flag = user_flag,
+                target_db = target_db
+            )
+        };
+        let post_block = if !post_sql_b64.is_empty() {
+            format!(
+                r#"echo "{post_sql_b64}" | base64 -d | mysql{host_flag}{port_flag}{user_flag} "{target_db}""#,
+                post_sql_b64 = post_sql_b64,
+                host_flag = host_flag,
+                port_flag = port_flag,
+                user_flag = user_flag,
+                target_db = target_db
+            )
+        } else {
+            String::new()
+        };
+        format!(
+            r#"
+set -e
+MY_PW=$(echo "{pw_b64}" | base64 -d)
+if [ -n "$MY_PW" ]; then export MYSQL_PWD="$MY_PW"; fi
+{drop_block}
+gunzip -c "{tgt_dump_remote}" | mysql{host_flag}{port_flag}{user_flag} "{target_db}"
+{post_block}
+rm -f "{tgt_dump_remote}"
+echo "SYNC_RESTORE_OK"
+"#,
+            pw_b64 = tgt_pw_b64,
+            drop_block = drop_block,
+            host_flag = host_flag,
+            port_flag = port_flag,
+            user_flag = user_flag,
+            tgt_dump_remote = tgt_dump_remote,
+            target_db = target_db,
+            post_block = post_block
+        )
+    };
+
+    let r_b64 = base64::engine::general_purpose::STANDARD.encode(restore_script.as_bytes());
+    let restore_res = {
+        let mut tgt_sess = tgt_session_arc.lock().await;
+        let res = exec_ssh_command_full(&mut tgt_sess, &format!("echo \"{}\" | base64 -d | bash", r_b64), Duration::from_secs(600)).await;
+        let _ = exec_ssh_command_full(&mut tgt_sess, &format!("rm -f \"{}\"", tgt_dump_remote), Duration::from_secs(10)).await;
+        res
+    };
+
+    let duration_ms = start_time.elapsed().as_millis() as u64;
+    let final_res = match restore_res {
+        Ok(out) if out.exit_status == Some(0) => {
+            emit_step("done", &format!("Successfully synced '{}' -> '{}' in {} ms", source_db, target_db, duration_ms), &mut logs);
+            Ok(SyncDbToStagingResult {
+                success: true,
+                bytes_transferred,
+                safety_backup_path,
+                duration_ms,
+                logs,
+            })
+        }
+        Ok(out) => Err(CommandError::Internal(format!(
+            "Staging DB restore failed: {}",
+            crate::secrets::redact::redact_secrets(out.stderr.trim())
+        ))),
+        Err(e) => Err(e),
+    };
+
+    if let Ok(conn) = state.db.lock() {
+        log_activity(
+            &conn,
+            ActivityEntry {
+                server_id: Some(options.target_server_id),
+                action: "SYNC_LIVE_DB_TO_STAGING".into(),
+                target: Some(format!("{} -> {}", source_db, target_db)),
+                status: if final_res.is_ok() { "success".into() } else { "failed".into() },
+                detail: final_res.as_ref().err().map(|e| e.to_string()),
+                duration_ms: Some(duration_ms as i64),
+            },
+        );
+    }
+
+    final_res
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

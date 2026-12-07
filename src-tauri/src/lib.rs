@@ -168,6 +168,7 @@ pub fn run() {
         commands::backups::list_all_backup_schedules,
         commands::backups::deploy_backup_schedule_to_servers,
         commands::backups::run_all_server_backups_now,
+        commands::backups::sync_live_db_to_staging,
         commands::tunnels::start_port_tunnel,
         commands::tunnels::stop_port_tunnel,
         commands::tunnels::list_active_tunnels,
