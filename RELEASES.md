@@ -7,11 +7,42 @@ Official release binaries, installation instructions, build hashes, and changelo
 > **Release Tracking & Changelogs**:
 > - **All Releases Index**: [`releases/README.md`](./releases/README.md)
 > - **Consolidated Changelog**: [`releases/CHANGELOG.md`](./releases/CHANGELOG.md)
-> - **Latest Release Notes (`v1.6.2`)**: [`releases/v1.6.2.md`](./releases/v1.6.2.md)
+> - **Latest Release Notes (`v1.6.3`)**: [`releases/v1.6.3.md`](./releases/v1.6.3.md)
 
 ---
 
-## 📦 Version 1.6.2 (Latest Release)
+## 📦 Version 1.6.3 (Latest Release)
+
+*Release Date: December 10, 2026*  
+*Target Platforms: Windows 10/11 (x64) • Android 8.0+ (ARM64)*
+
+### 📥 Release Downloads
+
+| Platform | Format | Filename | Distribution Role |
+| :--- | :--- | :--- | :--- |
+| **Windows x64** | **Setup Installer (.exe)** | `Server.Command.Center_1.6.3_x64-setup.exe` | Recommended for desktop: installs Start Menu shortcuts, desktop icon, and uninstaller. |
+| **Windows x64** | **Portable Binary (.exe)** | `server-command-center.exe` | Standalone single binary: portable, runs directly from USB or local drive without installation. |
+| **Android ARM64** | **Mobile APK (.apk)** | `server-command-center.apk` | Mobile app for Android 8.0+ devices. |
+| **Checksums** | **SHA-256 (.txt)** | `checksums-windows-x64.txt` | Cryptographic verification hashes for Windows x64 binaries. |
+
+---
+
+### ✨ What's New in v1.6.3
+
+#### Universal Right-Click Context Menu System
+
+A full system-wide right-click context menu now works everywhere in the app — logs, terminal, PM2 tables, activity history, rebuild output, file manager, and any text surface — with smart clipboard actions, copy/download for logs, paste/clear for terminal, and surface-specific actions.
+
+**Highlights:**
+
+- **Global Context Menu Provider** — A single React context + portal system that intercepts every right-click in the app and builds intelligent clipboard-aware menus from the current selection and DOM context.
+- **Surface-Specific Actions** — Log Viewer gets Copy Visible, Copy Full Buffer, Download .log, Pause/Resume, Clear. Terminal gets Copy, Paste, Scroll to Top/Bottom, Clear. PM2 rows get Copy Name, View Logs, Restart/Stop. Activity rows get Copy Detail. Rebuild step output gets Copy Step, Copy Full Pipeline.
+- **Smart Text Detection** — Auto-detects URLs/hostnames to offer "Open in Browser" or "Copy Host", offers Google search for selected text, and handles input fields with Paste/Select All/Clear.
+- **Unified Code Architecture** — Created `ContextMenu.tsx` provider and `use-surface-context-menu.ts` hook, replaced ad-hoc inline menus (Terminal) with the unified system, and added proper TypeScript types throughout.
+
+---
+
+## 📝 Version 1.6.2
 
 *Release Date: December 7, 2026*  
 *Target Platforms: Windows 10/11 (x64) • Android 8.0+ (ARM64)*
