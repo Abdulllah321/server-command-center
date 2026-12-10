@@ -4,6 +4,7 @@ import './index.css'
 import App from './App.tsx'
 import { QueryProvider } from './app/providers/query-provider.tsx'
 import { ThemeProvider } from './app/providers/theme-provider.tsx'
+import { ContextMenuProvider } from './components/shared/ContextMenu.tsx'
 import { openExternalUrl } from './lib/tauri-client'
 
 // Global handler: intercept external HTTP/HTTPS links and open them in the OS default browser
@@ -31,21 +32,17 @@ if (typeof window !== 'undefined') {
     }
   });
 
-  // Suppress useless default Chromium webview context menu everywhere except in text inputs and terminal
-  document.addEventListener('contextmenu', (e) => {
-    const target = e.target as HTMLElement;
-    const isTextInput = target.closest('input, textarea, [contenteditable="true"], .xterm');
-    if (!isTextInput) {
-      e.preventDefault();
-    }
-  });
+  // The ContextMenuProvider now fully owns right-click behaviour app-wide.
+  // We no longer need this fallback suppressor; the provider calls e.preventDefault() itself.
 }
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <ThemeProvider attribute="class" defaultTheme="system" enableSystem disableTransitionOnChange>
       <QueryProvider>
-        <App />
+        <ContextMenuProvider>
+          <App />
+        </ContextMenuProvider>
       </QueryProvider>
     </ThemeProvider>
   </StrictMode>,

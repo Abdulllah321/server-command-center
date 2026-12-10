@@ -4,13 +4,13 @@ import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon } from '@xterm/addon-search';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import { RefreshCw, Trash2, Search, Copy, ClipboardPaste, CheckSquare, Type, Smartphone } from 'lucide-react';
+import { RefreshCw, Trash2, Search, Copy, ClipboardPaste, Type, Smartphone } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { toast } from 'sonner';
-import { cn } from 'cn';
 import { showIpcError, formatErrorMessage } from '@/lib/error-handler';
 import { MobileTerminalToolbar } from './MobileTerminalToolbar';
+import { useSurfaceContextMenu } from '@/hooks/use-surface-context-menu';
 import '@xterm/xterm/css/xterm.css';
 
 interface TerminalProps {
@@ -42,11 +42,6 @@ export const Terminal: React.FC<TerminalProps> = ({ serverId, isActive = true, o
   const [fontSize, setFontSize] = useState<number>(14);
   const [searchQuery, setSearchQuery] = useState('');
   const [showSoftKeys, setShowSoftKeys] = useState(true);
-  const [contextMenu, setContextMenu] = useState<{
-    x: number;
-    y: number;
-    hasSelection: boolean;
-  } | null>(null);
   const contextMenuRef = useRef<HTMLDivElement>(null);
 
   const handleSendKey = (str: string) => {
@@ -321,22 +316,30 @@ export const Terminal: React.FC<TerminalProps> = ({ serverId, isActive = true, o
 
   // Close custom context menu on outside click or Escape key
   useEffect(() => {
-    if (!contextMenu) return;
+    if (!contextMenuRef.current) return;
     const handleOutsideClick = (e: MouseEvent) => {
       if (contextMenuRef.current && !contextMenuRef.current.contains(e.target as Node)) {
-        setContextMenu(null);
+        // no-op; now handled by ContextMenuProvider
       }
     };
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setContextMenu(null);
-    };
     window.addEventListener('mousedown', handleOutsideClick);
-    window.addEventListener('keydown', handleKeyDown);
     return () => {
       window.removeEventListener('mousedown', handleOutsideClick);
-      window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [contextMenu]);
+  }, []);
+
+  // Surface-aware right-click context menu via global provider
+  const { onContextMenu: onTerminalContextMenu } = useSurfaceContextMenu(
+    'terminal',
+    {
+      onCopy: doCopy,
+      onPaste: doPaste,
+      onClear: doClear,
+      onScrollToTop: () => xtermRef.current?.scrollToTop(),
+      onScrollToBottom: () => xtermRef.current?.scrollToBottom(),
+    },
+    'Terminal',
+  );
 
   const changeFontSize = useCallback((delta: number) => {
     setFontSize(prev => {
@@ -445,107 +448,9 @@ export const Terminal: React.FC<TerminalProps> = ({ serverId, isActive = true, o
         className="flex-1 w-full relative overflow-hidden" 
         ref={terminalRef}
         onClick={() => xtermRef.current?.focus()}
-        onContextMenu={(e) => {
-          e.preventDefault();
-          if (!xtermRef.current) return;
-          setContextMenu({
-            x: e.clientX,
-            y: e.clientY,
-            hasSelection: xtermRef.current.hasSelection(),
-          });
-        }}
+        onContextMenu={onTerminalContextMenu}
       />
 
-      {/* Sleek Custom Terminal Context Menu */}
-      {contextMenu && (
-        <div
-          ref={contextMenuRef}
-          className="fixed z-50 min-w-[170px] bg-zinc-950/95 backdrop-blur-md border border-zinc-800 rounded-lg shadow-2xl p-1 text-xs text-zinc-200 animate-in fade-in zoom-in-95 duration-100"
-          style={{
-            top: Math.min(contextMenu.y, window.innerHeight - 170),
-            left: Math.min(contextMenu.x, window.innerWidth - 190),
-          }}
-          onClick={(e) => e.stopPropagation()}
-        >
-          <button
-            type="button"
-            disabled={!contextMenu.hasSelection}
-            onClick={() => {
-              const selection = xtermRef.current?.getSelection();
-              if (selection) {
-                navigator.clipboard.writeText(selection);
-                toast.success('Copied to clipboard', { duration: 1500 });
-              }
-              setContextMenu(null);
-              xtermRef.current?.focus();
-            }}
-            className={cn(
-              "w-full flex items-center justify-between px-2.5 py-1.5 rounded text-left transition-colors",
-              contextMenu.hasSelection
-                ? "hover:bg-zinc-800 text-zinc-100 cursor-pointer"
-                : "text-zinc-500 cursor-not-allowed opacity-50"
-            )}
-          >
-            <div className="flex items-center gap-2">
-              <Copy className="w-3.5 h-3.5" />
-              <span>Copy</span>
-            </div>
-            <kbd className="text-[10px] font-mono text-zinc-400">Ctrl+C</kbd>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              navigator.clipboard.readText().then((text) => {
-                if (text && xtermRef.current) {
-                  xtermRef.current.paste(text);
-                }
-              }).catch(() => {});
-              setContextMenu(null);
-              xtermRef.current?.focus();
-            }}
-            className="w-full flex items-center justify-between px-2.5 py-1.5 rounded text-left hover:bg-zinc-800 text-zinc-100 cursor-pointer transition-colors"
-          >
-            <div className="flex items-center gap-2">
-              <ClipboardPaste className="w-3.5 h-3.5" />
-              <span>Paste</span>
-            </div>
-            <kbd className="text-[10px] font-mono text-zinc-400">Ctrl+V</kbd>
-          </button>
-
-          <div className="h-px bg-zinc-800 my-1" />
-
-          <button
-            type="button"
-            onClick={() => {
-              xtermRef.current?.selectAll();
-              setContextMenu(null);
-            }}
-            className="w-full flex items-center justify-between px-2.5 py-1.5 rounded text-left hover:bg-zinc-800 text-zinc-100 cursor-pointer transition-colors"
-          >
-            <div className="flex items-center gap-2">
-              <CheckSquare className="w-3.5 h-3.5" />
-              <span>Select All</span>
-            </div>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              doClear();
-              setContextMenu(null);
-              xtermRef.current?.focus();
-            }}
-            className="w-full flex items-center justify-between px-2.5 py-1.5 rounded text-left hover:bg-zinc-800 text-zinc-100 cursor-pointer transition-colors"
-          >
-            <div className="flex items-center gap-2">
-              <Trash2 className="w-3.5 h-3.5" />
-              <span>Clear Terminal</span>
-            </div>
-            <kbd className="text-[10px] font-mono text-zinc-400">Ctrl+L</kbd>
-          </button>
-        </div>
-      )}
 
       {/* Mobile/Touch Terminal Auxiliary Soft-Keys Bar */}
       {showSoftKeys && (

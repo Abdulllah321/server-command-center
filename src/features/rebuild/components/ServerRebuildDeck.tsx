@@ -18,13 +18,14 @@ import {
   Trash2,
   Zap,
   AlertTriangle,
+  Copy,
+  Layers,
   RotateCcw,
   Search,
   Sparkles,
-  Layers,
   KeyRound,
-  Copy
 } from 'lucide-react';
+import { useContextMenu } from '@/components/shared/ContextMenu';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
@@ -73,6 +74,8 @@ interface StepStatus {
 
 export const ServerRebuildDeck = ({ serverId }: ServerRebuildDeckProps) => {
   const [applications, setApplications] = useState<Application[]>([]);
+  // Context menu for rebuild step output panels
+  const { open: openRebuildContextMenu } = useContextMenu();
   const [profiles, setProfiles] = useState<RebuildProfile[]>([]);
   const [scheduledRebuilds, setScheduledRebuilds] = useState<ScheduledRebuild[]>([]);
   const [rebuildMode, setRebuildMode] = useState<'zero_downtime' | 'direct'>('zero_downtime');
@@ -1380,7 +1383,61 @@ export const ServerRebuildDeck = ({ serverId }: ServerRebuildDeckProps) => {
                       </div>
 
                       {isExpanded && step.output && (
-                        <div className="p-3.5 bg-black/90 dark:bg-black/90 border-t border-border font-mono text-[11px] text-zinc-300 max-h-52 overflow-y-auto whitespace-pre-wrap select-text">
+                        <div
+                          className="p-3.5 bg-black/90 dark:bg-black/90 border-t border-border font-mono text-[11px] text-zinc-300 max-h-52 overflow-y-auto whitespace-pre-wrap select-text"
+                          data-log-container="true"
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            const sel = window.getSelection()?.toString().trim() ?? '';
+                            const output = step.output ?? '';
+                            const allOutput = Object.values(stepStatuses)
+                              .map((s) => s.output ?? '')
+                              .join('\n---\n');
+                            openRebuildContextMenu({
+                              x: e.clientX,
+                              y: e.clientY,
+                              sections: [
+                                ...(sel ? [{
+                                  items: [{
+                                    id: 'copy-sel',
+                                    label: 'Copy selection',
+                                    icon: <Copy className="w-3.5 h-3.5" />,
+                                    shortcut: 'Ctrl+C',
+                                    onClick: () =>
+                                      navigator.clipboard.writeText(sel).then(() =>
+                                        toast.success('Copied'),
+                                      ),
+                                  }],
+                                  separator: true,
+                                }] : []),
+                                {
+                                  items: [
+                                    {
+                                      id: 'copy-step',
+                                      label: 'Copy this step output',
+                                      icon: <Copy className="w-3.5 h-3.5" />,
+                                      onClick: () =>
+                                        navigator.clipboard.writeText(output).then(() =>
+                                          toast.success('Step output copied'),
+                                        ),
+                                    },
+                                    {
+                                      id: 'copy-all-steps',
+                                      label: 'Copy full pipeline output',
+                                      icon: <Layers className="w-3.5 h-3.5" />,
+                                      onClick: () =>
+                                        navigator.clipboard.writeText(allOutput).then(() =>
+                                          toast.success('Full pipeline output copied'),
+                                        ),
+                                    },
+                                  ],
+                                },
+                              ],
+                              title: `Step ${idx + 1} Output`,
+                            });
+                          }}
+                        >
                           {step.output}
                         </div>
                       )}

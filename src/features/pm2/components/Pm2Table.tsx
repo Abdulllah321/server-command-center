@@ -29,6 +29,166 @@ import { ProcessDetailDrawer } from './ProcessDetailDrawer';
 import type { Pm2Process } from '@/lib/tauri-client';
 import { LogViewer } from '../../logs/components/LogViewer';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
+import { useSurfaceContextMenu } from '@/hooks/use-surface-context-menu';
+import { toast } from 'sonner';
+
+// ---------------------------------------------------------------------------
+// Individual PM2 process row – needs its own component so hooks are valid
+// ---------------------------------------------------------------------------
+interface Pm2RowProps {
+  proc: Pm2Process;
+  serverId: string;
+  onSelect: (p: Pm2Process) => void;
+  onViewLogs: (name: string) => void;
+  onRestart: (name: string) => void;
+  onReload: (name: string) => void;
+  onStop: (name: string) => void;
+  onStart: (name: string) => void;
+  onDelete: (id: string, name: string) => void;
+  restartPending: boolean;
+  reloadPending: boolean;
+  getStatusColor: (status: string) => string;
+  formatUptime: (s: number) => string;
+}
+
+function Pm2ProcessRow({
+  proc,
+  onSelect,
+  onViewLogs,
+  onRestart,
+  onStop,
+  onStart,
+  onDelete,
+  restartPending,
+  reloadPending,
+  onReload,
+  getStatusColor,
+  formatUptime,
+}: Pm2RowProps) {
+  const { onContextMenu } = useSurfaceContextMenu(
+    'pm2',
+    {
+      processName: proc.name,
+      onCopyName: () =>
+        navigator.clipboard.writeText(proc.name).then(() =>
+          toast.success(`Copied: ${proc.name}`),
+        ),
+      onViewLogs: () => onViewLogs(proc.name),
+      onRestart: () => onRestart(proc.name),
+      onStop: proc.status === 'online' ? () => onStop(proc.name) : undefined,
+    },
+    `PM2 – ${proc.name}`,
+  );
+
+  return (
+    <tr
+      key={proc.pm_id}
+      className="hover:bg-white/[0.02] transition-colors cursor-pointer group"
+      onContextMenu={onContextMenu}
+      onClick={(e) => {
+        if (
+          (e.target as HTMLElement).closest('[data-radix-popper-content-wrapper]') ||
+          (e.target as HTMLElement).closest('button')
+        ) {
+          return;
+        }
+        onSelect(proc);
+      }}
+    >
+      <td className="px-4 py-3 font-medium text-foreground group-hover:text-primary transition-colors">
+        {proc.name}
+      </td>
+      <td className="px-4 py-3 text-muted-foreground font-mono text-xs">{proc.pm_id}</td>
+      <td className="px-4 py-3">
+        <Badge
+          variant="outline"
+          className={`text-[11px] capitalize font-medium ${getStatusColor(proc.status)}`}
+        >
+          {proc.status}
+        </Badge>
+      </td>
+      <td className="px-4 py-3 font-mono text-xs">{proc.cpu.toFixed(1)}%</td>
+      <td className="px-4 py-3 font-mono text-xs">
+        {(proc.memory / 1024 / 1024).toFixed(1)} MB
+      </td>
+      <td className="px-4 py-3 font-mono text-xs">{proc.restarts}</td>
+      <td className="px-4 py-3 text-muted-foreground font-mono text-xs">
+        {formatUptime(proc.uptime)}
+      </td>
+      <td className="px-4 py-3 text-right" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-end gap-1.5">
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground hover:bg-white/10"
+            title="Stream live logs"
+            onClick={() => onViewLogs(proc.name)}
+          >
+            <Terminal className="h-3.5 w-3.5 mr-1 text-blue-400" />
+            Logs
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-7 px-2 text-xs border-border hover:border-amber-500/30 hover:bg-amber-500/10 text-amber-600 dark:text-amber-300"
+            title="Restart process"
+            onClick={() => onRestart(proc.name)}
+            disabled={restartPending}
+          >
+            <RotateCw className={`h-3 w-3 mr-1 ${restartPending ? 'animate-spin' : ''}`} />
+            Restart
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-7 px-2 text-xs border-border hover:border-emerald-500/30 hover:bg-emerald-500/10 text-emerald-600 dark:text-emerald-300"
+            title="Zero-downtime reload"
+            onClick={() => onReload(proc.name)}
+            disabled={reloadPending}
+          >
+            <RefreshCw className={`h-3 w-3 mr-1 ${reloadPending ? 'animate-spin' : ''}`} />
+            Reload
+          </Button>
+
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-7 w-7 text-muted-foreground hover:text-foreground"
+              >
+                <MoreHorizontal className="h-4 w-4" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent
+              align="end"
+              className="w-40 bg-card border-border text-foreground text-xs"
+            >
+              {proc.status === 'online' ? (
+                <DropdownMenuItem onClick={() => onStop(proc.name)}>
+                  <Square className="h-3.5 w-3.5 mr-2 text-amber-400" /> Stop
+                </DropdownMenuItem>
+              ) : (
+                <DropdownMenuItem onClick={() => onStart(proc.name)}>
+                  <Play className="h-3.5 w-3.5 mr-2 text-emerald-400" /> Start
+                </DropdownMenuItem>
+              )}
+              <div className="h-px bg-white/10 my-1" />
+              <DropdownMenuItem
+                className="text-destructive focus:bg-destructive/10 focus:text-destructive"
+                onClick={() =>
+                  onDelete(proc.pm_id.toString(), proc.name)
+                }
+              >
+                <Trash2 className="h-3.5 w-3.5 mr-2" /> Delete
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+      </td>
+    </tr>
+  );
+}
 
 export const Pm2Table = ({ serverId }: { serverId: string }) => {
   const { data: processes, isLoading, isError, error } = usePm2Processes(serverId);
@@ -174,92 +334,22 @@ export const Pm2Table = ({ serverId }: { serverId: string }) => {
                 </tr>
               ) : (
                 processes?.map((proc) => (
-                  <tr 
-                    key={proc.pm_id} 
-                    className="hover:bg-white/[0.02] transition-colors cursor-pointer group"
-                    onClick={(e) => {
-                      if ((e.target as HTMLElement).closest('[data-radix-popper-content-wrapper]') || (e.target as HTMLElement).closest('button')) {
-                        return;
-                      }
-                      setSelectedProcess(proc);
-                    }}
-                  >
-                    <td className="px-4 py-3 font-medium text-foreground group-hover:text-primary transition-colors">
-                      {proc.name}
-                    </td>
-                    <td className="px-4 py-3 text-muted-foreground font-mono text-xs">{proc.pm_id}</td>
-                    <td className="px-4 py-3">
-                      <Badge variant="outline" className={`text-[11px] capitalize font-medium ${getStatusColor(proc.status)}`}>
-                        {proc.status}
-                      </Badge>
-                    </td>
-                    <td className="px-4 py-3 font-mono text-xs">{proc.cpu.toFixed(1)}%</td>
-                    <td className="px-4 py-3 font-mono text-xs">{(proc.memory / 1024 / 1024).toFixed(1)} MB</td>
-                    <td className="px-4 py-3 font-mono text-xs">{proc.restarts}</td>
-                    <td className="px-4 py-3 text-muted-foreground font-mono text-xs">{formatUptime(proc.uptime)}</td>
-                    <td className="px-4 py-3 text-right" onClick={(e) => e.stopPropagation()}>
-                      <div className="flex items-center justify-end gap-1.5">
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground hover:bg-white/10"
-                          title="Stream live logs"
-                          onClick={() => setActiveLogProcess(proc.name)}
-                        >
-                          <Terminal className="h-3.5 w-3.5 mr-1 text-blue-400" />
-                          Logs
-                        </Button>
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          className="h-7 px-2 text-xs border-border hover:border-amber-500/30 hover:bg-amber-500/10 text-amber-600 dark:text-amber-300"
-                          title="Restart process"
-                          onClick={() => restartProcess.mutate(proc.name)}
-                          disabled={restartProcess.isPending}
-                        >
-                          <RotateCw className={`h-3 w-3 mr-1 ${restartProcess.isPending ? 'animate-spin' : ''}`} />
-                          Restart
-                        </Button>
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          className="h-7 px-2 text-xs border-border hover:border-emerald-500/30 hover:bg-emerald-500/10 text-emerald-600 dark:text-emerald-300"
-                          title="Zero-downtime reload"
-                          onClick={() => reloadProcess.mutate(proc.name)}
-                          disabled={reloadProcess.isPending}
-                        >
-                          <RefreshCw className={`h-3 w-3 mr-1 ${reloadProcess.isPending ? 'animate-spin' : ''}`} />
-                          Reload
-                        </Button>
-
-                        <DropdownMenu>
-                          <DropdownMenuTrigger asChild>
-                            <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground hover:text-foreground">
-                              <MoreHorizontal className="h-4 w-4" />
-                            </Button>
-                          </DropdownMenuTrigger>
-                          <DropdownMenuContent align="end" className="w-40 bg-card border-border text-foreground text-xs">
-                            {proc.status === 'online' ? (
-                              <DropdownMenuItem onClick={() => stopProcess.mutate(proc.name)}>
-                                <Square className="h-3.5 w-3.5 mr-2 text-amber-400" /> Stop
-                              </DropdownMenuItem>
-                            ) : (
-                              <DropdownMenuItem onClick={() => startProcess.mutate(proc.name)}>
-                                <Play className="h-3.5 w-3.5 mr-2 text-emerald-400" /> Start
-                              </DropdownMenuItem>
-                            )}
-                            <div className="h-px bg-white/10 my-1" />
-                            <DropdownMenuItem 
-                              className="text-destructive focus:bg-destructive/10 focus:text-destructive"
-                              onClick={() => setDeleteTarget({ id: proc.pm_id.toString(), name: proc.name })}
-                            >
-                              <Trash2 className="h-3.5 w-3.5 mr-2" /> Delete
-                            </DropdownMenuItem>
-                          </DropdownMenuContent>
-                        </DropdownMenu>
-                      </div>
-                    </td>
-                  </tr>
+                  <Pm2ProcessRow
+                    key={proc.pm_id}
+                    proc={proc}
+                    serverId={serverId}
+                    onSelect={setSelectedProcess}
+                    onViewLogs={setActiveLogProcess}
+                    onRestart={(name) => restartProcess.mutate(name)}
+                    onReload={(name) => reloadProcess.mutate(name)}
+                    onStop={(name) => stopProcess.mutate(name)}
+                    onStart={(name) => startProcess.mutate(name)}
+                    onDelete={(id, name) => setDeleteTarget({ id, name })}
+                    restartPending={restartProcess.isPending}
+                    reloadPending={reloadProcess.isPending}
+                    getStatusColor={getStatusColor}
+                    formatUptime={formatUptime}
+                  />
                 ))
               )}
             </tbody>

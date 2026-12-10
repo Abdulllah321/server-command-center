@@ -12,6 +12,8 @@ import {
 } from '@/components/ui/select';
 import { showIpcError } from '@/lib/error-handler';
 import { ChevronDown, ChevronRight, RefreshCw, CheckCircle, XCircle, Clock, FilterX, Loader2, Activity } from 'lucide-react';
+import { useSurfaceContextMenu } from '@/hooks/use-surface-context-menu';
+import { toast } from 'sonner';
 
 const ACTION_LABEL_MAP: Record<string, string> = {
   create_server: 'Create Server', update_server: 'Update Server', delete_server: 'Delete Server',
@@ -51,8 +53,23 @@ function ActivityRow({ entry }: { entry: ActivityLogEntry }) {
   const [expanded, setExpanded] = useState(false);
   const hasDetail = !!entry.detail;
 
+  const { onContextMenu } = useSurfaceContextMenu(
+    'activity',
+    {
+      entryDetail: entry.detail ?? undefined,
+      entryAction: ACTION_LABEL_MAP[entry.action] ?? entry.action,
+      onCopyDetail: entry.detail
+        ? () => navigator.clipboard.writeText(entry.detail!).then(() => toast.success('Detail copied'))
+        : undefined,
+    },
+    ACTION_LABEL_MAP[entry.action] ?? entry.action,
+  );
+
   return (
-    <div className={`transition-colors ${entry.status === 'failed' ? 'bg-destructive/5 hover:bg-destructive/10' : 'hover:bg-muted/40'}`}>
+    <div
+      className={`transition-colors ${entry.status === 'failed' ? 'bg-destructive/5 hover:bg-destructive/10' : 'hover:bg-muted/40'}`}
+      onContextMenu={onContextMenu}
+    >
       <div 
         className={`flex items-center gap-3 px-4 py-3.5 ${hasDetail ? 'cursor-pointer' : ''}`}
         onClick={() => hasDetail && setExpanded(!expanded)}

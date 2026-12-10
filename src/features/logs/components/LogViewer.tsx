@@ -15,6 +15,7 @@ import {
   Hash,
   Check
 } from 'lucide-react';
+import { useSurfaceContextMenu } from '@/hooks/use-surface-context-menu';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
@@ -196,6 +197,26 @@ export const LogViewer: React.FC<LogViewerProps> = ({
     toast.success('Log buffer copied to clipboard');
   };
 
+  const handleCopyAll = () => {
+    const text = masterLinesRef.current.map(l => stripAnsi(l.content)).join('\n');
+    navigator.clipboard.writeText(text);
+    toast.success('Full log buffer copied to clipboard');
+  };
+
+  // Surface-aware right-click menu for the streaming pane
+  const { onContextMenu: onLogContextMenu } = useSurfaceContextMenu(
+    'logs',
+    {
+      onCopyFiltered: handleCopy,
+      onCopyAll: handleCopyAll,
+      onDownload: sessionId ? handleDownload : undefined,
+      onClear: handleClear,
+      onTogglePause: () => setIsPaused(p => !p),
+      isPaused,
+    },
+    `Logs – ${currentPm2Name}`,
+  );
+
   const handleDownload = async () => {
     if (!sessionId) return;
     try {
@@ -372,6 +393,8 @@ export const LogViewer: React.FC<LogViewerProps> = ({
         <div 
           ref={containerRef}
           onScroll={handleScroll}
+          onContextMenu={onLogContextMenu}
+          data-log-container="true"
           className={`h-full w-full overflow-y-auto ${wrapLines ? 'overflow-x-hidden' : 'overflow-x-auto'} p-3 sm:p-4 font-mono select-text`}
         >
           {filteredLines.length === 0 && sessionId && (
