@@ -4,7 +4,7 @@
  * Powered by Falah Tech (falah-tech.com)
  */
 
-export const APP_VERSION = '1.6.2';
+export const APP_VERSION = '1.6.3';
 export const GITHUB_REPO = 'Abdulllah321/server-command-center';
 
 export interface DocumentedRelease {
@@ -16,6 +16,24 @@ export interface DocumentedRelease {
 }
 
 export const DOCUMENTED_CHANGELOGS: Record<string, DocumentedRelease> = {
+  'v1.6.3': {
+    summary: 'Universal Right-Click Context Menu System: A full system-wide right-click context menu now works everywhere in the app — logs, terminal, PM2 tables, activity history, rebuild output, file manager, and any text surface — with smart clipboard actions, copy/download for logs, paste/clear for terminal, and surface-specific actions.',
+    highlights: [
+      'Global Context Menu Provider: A single React context + portal system that intercepts every right-click in the app and builds intelligent clipboard-aware menus from the current selection and DOM context.',
+      'Surface-Specific Actions: Log Viewer gets Copy Visible, Copy Full Buffer, Download .log, Pause/Resume, Clear. Terminal gets Copy, Paste, Scroll to Top/Bottom, Clear. PM2 rows get Copy Name, View Logs, Restart/Stop. Activity rows get Copy Detail. Rebuild step output gets Copy Step, Copy Full Pipeline.',
+      'Smart Text Detection: Auto-detects URLs/hostnames to offer "Open in Browser" or "Copy Host", offers Google search for selected text, and handles input fields with Paste/Select All/Clear.',
+      'Unified Code Architecture: Created `ContextMenu.tsx` provider and `use-surface-context-menu.ts` hook, replaced ad-hoc inline menus (Terminal) with the unified system, and added proper TypeScript types throughout.'
+    ],
+    features: [
+      'ContextMenuProvider: App-wide context menu state via React context, renders via portal into document.body, auto-positions to avoid viewport overflow, dismisses on click-outside/scroll/Escape.',
+      'useSurfaceContextMenu Hook: Typed hook with pre-built section builders for logs, terminal, pm2, activity, and rebuild surfaces.',
+      'LogViewer Integration: Right-click on streaming pane triggers context-aware menu with Copy Filtered/Copy All/Download/Pause/Clear.',
+      'Terminal Integration: Replaced ~60 lines of inline context menu state with the unified system; toolbar icons preserved.',
+      'ActivityScreen Integration: Each activity row gets right-click with Copy Detail and Copy Action.',
+      'Pm2Table Integration: Extracted Pm2ProcessRow component for hook compliance; each row gets Copy Name, View Logs, Restart, Stop.',
+      'Rebuild Step Output Integration: Right-click on expanded step output panels to copy selection, copy step output, or copy full pipeline output.'
+    ]
+  },
   'v1.6.2': {
     summary: '1-Click Live -> Staging Database Sync: Dump your live PostgreSQL or MySQL database, stream it securely over SSH, take an automatic pre-sync Staging safety backup, and restore onto Staging (with optional table exclusions & post-sync SQL) in one click.',
     highlights: [

@@ -10,7 +10,7 @@ All versioned releases, release notes, and changelogs for **Server Command Cente
 
 | Version | Date | Summary | Notes | GitHub |
 | :--- | :--- | :--- | :--- | :--- |
-| `v1.6.3` **(Latest)** | 2026-12-10 | Release v1.6.3 | [v1.6.3.md](./v1.6.3.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.6.3) |
+| `v1.6.3` **(Latest)** | 2026-12-10 | Universal Right-Click Context Menu System: A full system-wide right-click context menu now works everywhere in the app — logs, terminal, PM2... | [v1.6.3.md](./v1.6.3.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.6.3) |
 | `v1.6.2` | 2026-12-11 | 1-Click Live -> Staging Database Sync: Dump your live PostgreSQL or MySQL database, stream it securely over SSH, take an automatic pre-sync ... | [v1.6.2.md](./v1.6.2.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.6.2) |
 | `v1.6.1` | 2026-12-05 | 1-Click GitHub Private Repo Auth & Deploy Key Fix: Eliminates "Invalid username or token / Password authentication is not supported" failure... | [v1.6.1.md](./v1.6.1.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.6.1) |
 | `v1.6.0` | 2026-12-05 | CI/CD Deployment Engine with Polyglot Tech-Stack Auto-Discovery & Brand Logos: Scan /var/www (or any path) to automatically detect Next.js, ... | [v1.6.0.md](./v1.6.0.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.6.0) |
