@@ -18,12 +18,9 @@ import {
   Trash2,
   FileText,
   Filter,
-  WrapText,
   ScanText,
   Clipboard,
   Hash,
-  CheckSquare,
-  ExternalLink,
 } from 'lucide-react';
 import { createElement } from 'react';
 import { toast } from 'sonner';

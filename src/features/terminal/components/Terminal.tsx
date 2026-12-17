@@ -4,11 +4,24 @@ import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon } from '@xterm/addon-search';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import { RefreshCw, Trash2, Search, Copy, ClipboardPaste, Type, Smartphone } from 'lucide-react';
+import { RefreshCw, Trash2, Search, Copy, ClipboardPaste, Type, Smartphone, ShieldCheck, KeyRound, Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { toast } from 'sonner';
 import { showIpcError, formatErrorMessage } from '@/lib/error-handler';
+import {
+  elevateTerminalSudo,
+  getServerTerminalPassword,
+  saveServerSudoPassword,
+} from '@/lib/tauri-client';
 import { MobileTerminalToolbar } from './MobileTerminalToolbar';
 import { useSurfaceContextMenu } from '@/hooks/use-surface-context-menu';
 import '@xterm/xterm/css/xterm.css';
@@ -42,7 +55,71 @@ export const Terminal: React.FC<TerminalProps> = ({ serverId, isActive = true, o
   const [fontSize, setFontSize] = useState<number>(14);
   const [searchQuery, setSearchQuery] = useState('');
   const [showSoftKeys, setShowSoftKeys] = useState(true);
+  const [elevatingSudo, setElevatingSudo] = useState(false);
+  const [sudoModalOpen, setSudoModalOpen] = useState(false);
+  const [sudoPasswordInput, setSudoPasswordInput] = useState('');
+  const [savingSudoPw, setSavingSudoPw] = useState(false);
   const contextMenuRef = useRef<HTMLDivElement>(null);
+
+  const handleSwitchToRoot = async () => {
+    if (!ptyIdRef.current) {
+      toast.error('Terminal is not connected yet');
+      return;
+    }
+    setElevatingSudo(true);
+    try {
+      const res = await elevateTerminalSudo(serverId, ptyIdRef.current);
+      if (res.already_root) {
+        toast.info('Already connected as root');
+      } else if (res.used_stored_password) {
+        toast.success('Elevating to root (sudo -i) using stored Keychain password');
+      } else {
+        toast.info('Sent sudo -i (no password stored — save a sudo password if prompted)');
+      }
+      xtermRef.current?.focus();
+    } catch (err: any) {
+      toast.error('Failed to run sudo -i', { description: err?.message || String(err) });
+    } finally {
+      setElevatingSudo(false);
+    }
+  };
+
+  const handleCopyUserPassword = async () => {
+    try {
+      const pw = await getServerTerminalPassword(serverId);
+      if (!pw) {
+        setSudoModalOpen(true);
+        toast.info('No SSH/sudo password stored yet — save one to OS Keychain');
+        return;
+      }
+      await navigator.clipboard.writeText(pw);
+      toast.success('Copied logged-in user SSH/sudo password to clipboard');
+      xtermRef.current?.focus();
+    } catch (err: any) {
+      toast.error('Failed to read password', { description: err?.message || String(err) });
+    }
+  };
+
+  const handleSaveSudoPassword = async () => {
+    if (!sudoPasswordInput.trim()) {
+      toast.error('Enter the sudo password');
+      return;
+    }
+    setSavingSudoPw(true);
+    try {
+      await saveServerSudoPassword(serverId, sudoPasswordInput.trim());
+      setSudoPasswordInput('');
+      setSudoModalOpen(false);
+      toast.success('Saved sudo password to OS Keychain');
+      if (ptyIdRef.current) {
+        await handleSwitchToRoot();
+      }
+    } catch (err: any) {
+      toast.error('Failed to save sudo password', { description: err?.message || String(err) });
+    } finally {
+      setSavingSudoPw(false);
+    }
+  };
 
   const handleSendKey = (str: string) => {
     if (!ptyIdRef.current) return;
@@ -430,6 +507,41 @@ export const Terminal: React.FC<TerminalProps> = ({ serverId, isActive = true, o
           </Button>
         </div>
 
+        <div className="w-px h-4 bg-white/10 mx-1" />
+
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={elevatingSudo}
+          onClick={handleSwitchToRoot}
+          title="Elevate terminal to root (sudo -i) automatically using stored Keychain password"
+          className="h-7 px-2.5 text-[11px] gap-1.5 border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 hover:text-amber-200"
+        >
+          {elevatingSudo ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ShieldCheck className="h-3.5 w-3.5" />}
+          <span>sudo -i (Root)</span>
+        </Button>
+
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={handleCopyUserPassword}
+          title="Copy logged-in user's SSH / sudo password from OS Keychain (or set one)"
+          className="h-7 px-2 text-[11px] gap-1 text-muted-foreground hover:text-foreground"
+        >
+          <KeyRound className="h-3.5 w-3.5" />
+          <span className="hidden sm:inline">Copy Password</span>
+        </Button>
+
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={() => setSudoModalOpen(true)}
+          title="Save or update sudo password in OS Keychain"
+          className="h-7 px-2 text-[11px] text-muted-foreground hover:text-foreground hidden md:inline-flex"
+        >
+          Set Sudo PW
+        </Button>
+
         <div className="flex-1" />
 
         <form onSubmit={handleSearch} className="flex items-center relative">
@@ -456,6 +568,48 @@ export const Terminal: React.FC<TerminalProps> = ({ serverId, isActive = true, o
       {showSoftKeys && (
         <MobileTerminalToolbar onSendKey={handleSendKey} />
       )}
+
+      {/* Set / Update Sudo Password Modal */}
+      <Dialog open={sudoModalOpen} onOpenChange={setSudoModalOpen}>
+        <DialogContent className="sm:max-w-md bg-card border-border text-foreground">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-base">
+              <KeyRound className="w-4 h-4 text-amber-400" />
+              Save Server Sudo Password
+            </DialogTitle>
+            <DialogDescription className="text-xs text-muted-foreground">
+              If you connect via SSH key (no SSH password), save your deploy user&apos;s sudo password once in OS Keychain so <code>sudo -i (Root)</code> works in 1 click.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2 text-xs">
+            <label className="font-medium text-foreground">Sudo Password</label>
+            <Input
+              type="password"
+              value={sudoPasswordInput}
+              onChange={(e) => setSudoPasswordInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') handleSaveSudoPassword();
+              }}
+              placeholder="Enter sudo password for this server..."
+              className="h-8 text-xs font-mono bg-background"
+            />
+          </div>
+          <DialogFooter>
+            <Button variant="outline" size="sm" onClick={() => setSudoModalOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              disabled={savingSudoPw || !sudoPasswordInput.trim()}
+              onClick={handleSaveSudoPassword}
+              className="bg-amber-600 hover:bg-amber-500 text-white gap-1.5"
+            >
+              {savingSudoPw && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              Save &amp; Switch to Root
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 };

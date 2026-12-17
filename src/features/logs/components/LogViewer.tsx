@@ -209,7 +209,7 @@ export const LogViewer: React.FC<LogViewerProps> = ({
     {
       onCopyFiltered: handleCopy,
       onCopyAll: handleCopyAll,
-      onDownload: sessionId ? handleDownload : undefined,
+      onDownload: sessionId ? () => handleDownload() : undefined,
       onClear: handleClear,
       onTogglePause: () => setIsPaused(p => !p),
       isPaused,

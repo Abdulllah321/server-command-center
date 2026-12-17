@@ -4,7 +4,7 @@
  * Powered by Falah Tech (falah-tech.com)
  */
 
-export const APP_VERSION = '1.6.3';
+export const APP_VERSION = '1.6.4';
 export const GITHUB_REPO = 'Abdulllah321/server-command-center';
 
 export interface DocumentedRelease {
@@ -16,6 +16,13 @@ export interface DocumentedRelease {
 }
 
 export const DOCUMENTED_CHANGELOGS: Record<string, DocumentedRelease> = {
+  'v1.6.4': {
+    summary: '1-Click Terminal Root Elevation (sudo -i) & Keychain Password Copy: Non-root deploy users can now elevate to root (sudo -i) in 1 click inside the Terminal toolbar—automatically using their stored SSH/sudo Keychain password without echoing it or hunting for passwords.',
+    highlights: [
+      '1-Click `sudo -i (Root)` in Terminal: Automatically elevates non-root deploy user sessions to an interactive root shell using your stored OS Keychain sudo/SSH password (leading space + `read -s` keeps passwords out of shell history and terminal output).',
+      'Copy User Password & Set Sudo PW: Copy your logged-in user\'s SSH/sudo password to clipboard in 1 click, or save a dedicated sudo password to OS Keychain directly from the Terminal toolbar.'
+    ]
+  },
   'v1.6.3': {
     summary: 'Universal Right-Click Context Menu System: A full system-wide right-click context menu now works everywhere in the app — logs, terminal, PM2 tables, activity history, rebuild output, file manager, and any text surface — with smart clipboard actions, copy/download for logs, paste/clear for terminal, and surface-specific actions.',
     highlights: [

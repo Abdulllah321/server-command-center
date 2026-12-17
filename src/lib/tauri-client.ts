@@ -1736,6 +1736,35 @@ export const syncLiveDbToStaging = async (
   return await invoke('sync_live_db_to_staging', { options });
 };
 
+// ==========================================
+// Terminal Root Elevation (sudo -i) & Password Helpers
+// ==========================================
+
+export interface ElevateTerminalResult {
+  already_root: boolean;
+  used_stored_password: boolean;
+}
+
+export const elevateTerminalSudo = async (
+  serverId: string,
+  sessionId: string
+): Promise<ElevateTerminalResult> => {
+  return await invoke('elevate_terminal_sudo', { serverId, sessionId });
+};
+
+export const getServerTerminalPassword = async (
+  serverId: string
+): Promise<string | null> => {
+  return await invoke('get_server_terminal_password', { serverId });
+};
+
+export const saveServerSudoPassword = async (
+  serverId: string,
+  sudoPassword: string
+): Promise<void> => {
+  return await invoke('save_server_sudo_password', { serverId, sudoPassword });
+};
+
 
 
 
