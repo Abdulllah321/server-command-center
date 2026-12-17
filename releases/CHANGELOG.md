@@ -4,6 +4,17 @@ All notable changes to **Server Command Center** are documented here. Individual
 
 ---
 
+## [v1.6.5](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.6.5) — 2026-12-17
+*Full notes: [v1.6.5.md](./v1.6.5.md)*
+
+Cron Backup Log Viewer & Instant Failure Diagnostics: Inspect the exact remote execution log (/var/scripts/scc_backup_<id>.log) and status file for any scheduled DB cron job directly in Backups -> Server Cron Schedules, with 1-click Run Now & Refresh.
+
+### Highlights
+- 1-Click `Log` Button on Every Cron Schedule: Failed cron jobs highlight their `Log` button in red so you can immediately see whether the failure came from PostgreSQL auth, missing `pg_dump`, Dropbox OAuth2 refresh, or disk permissions.
+- Interactive Cron Log Modal: View the last 200 lines of remote cron output (with secrets redacted) and re-test immediately via `Run Now & Refresh`.
+
+---
+
 ## [v1.6.4](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.6.4) — 2026-12-17
 *Full notes: [v1.6.4.md](./v1.6.4.md)*
 

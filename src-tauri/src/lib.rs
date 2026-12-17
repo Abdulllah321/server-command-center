@@ -156,6 +156,7 @@ pub fn run() {
         commands::backups::delete_backup,
         commands::backups::download_backup,
         commands::backups::list_backup_schedules,
+        commands::backups::get_backup_schedule_log,
         commands::backups::create_backup_schedule,
         commands::backups::update_backup_schedule,
         commands::backups::toggle_backup_schedule,

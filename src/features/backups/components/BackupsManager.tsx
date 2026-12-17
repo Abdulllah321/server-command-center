@@ -18,6 +18,7 @@ import {
   toggleBackupSchedule,
   deleteBackupSchedule,
   runBackupScheduleNow,
+  getBackupScheduleLog,
   listCloudConfigs,
   saveCloudConfig,
   deleteCloudConfig,
@@ -53,7 +54,8 @@ import {
   Play,
   ShieldCheck,
   Check,
-  Edit3
+  Edit3,
+  FileText
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useNavigate } from 'react-router-dom';
@@ -164,6 +166,12 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
   const [cloudDetailsModalOpen, setCloudDetailsModalOpen] = useState(false);
   const [selectedCloudBackup, setSelectedCloudBackup] = useState<BackupRecord | null>(null);
   const [downloadingCloudId, setDownloadingCloudId] = useState<string | null>(null);
+
+  // Schedule Execution Log Modal State
+  const [logModalOpen, setLogModalOpen] = useState(false);
+  const [logModalSchedule, setLogModalSchedule] = useState<BackupSchedule | null>(null);
+  const [logModalContent, setLogModalContent] = useState('');
+  const [loadingLog, setLoadingLog] = useState(false);
 
   // --- Loaders ---
   const loadBackups = async () => {
@@ -582,6 +590,20 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
       toast.error('Schedule execution failed', { description: err.message || String(err) });
     } finally {
       setRunningScheduleId(null);
+    }
+  };
+
+  const handleViewScheduleLog = async (schedule: BackupSchedule) => {
+    setLogModalSchedule(schedule);
+    setLogModalOpen(true);
+    setLoadingLog(true);
+    try {
+      const logText = await getBackupScheduleLog(serverId, schedule.id);
+      setLogModalContent(logText);
+    } catch (err: any) {
+      setLogModalContent(`Failed to load cron log: ${err?.message || String(err)}`);
+    } finally {
+      setLoadingLog(false);
     }
   };
 
@@ -1269,6 +1291,21 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
                             <Play className="h-3.5 w-3.5 mr-1.5" />
                           )}
                           {isRunning ? 'Running Script...' : 'Run Now'}
+                        </Button>
+
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className={`h-8 text-xs ${
+                            s.last_status === 'failed'
+                              ? 'border-rose-500/40 bg-rose-500/10 text-rose-400 hover:bg-rose-500/20'
+                              : 'border-border text-foreground hover:bg-accent'
+                          }`}
+                          onClick={() => handleViewScheduleLog(s)}
+                          title="View remote cron execution log & failure reason"
+                        >
+                          <FileText className="h-3.5 w-3.5 mr-1.5" />
+                          Log
                         </Button>
 
                         <Button
@@ -2809,6 +2846,64 @@ export const BackupsManager: React.FC<BackupsManagerProps> = ({ serverId }) => {
             >
               {restoring ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <RotateCcw className="h-4 w-4 mr-2" />}
               Confirm Restore
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Cron Execution Log Viewer Modal */}
+      <Dialog open={logModalOpen} onOpenChange={setLogModalOpen}>
+        <DialogContent className="max-w-3xl max-h-[85vh] flex flex-col bg-card border-border text-foreground">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-base">
+              <FileText className="h-4 w-4 text-indigo-400" />
+              Cron Backup Log: {logModalSchedule?.name}
+            </DialogTitle>
+            <DialogDescription className="text-xs font-mono text-muted-foreground">
+              {logModalSchedule?.remote_script_path || `/var/scripts/scc_backup_${logModalSchedule?.id}.sh`}
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="flex-1 overflow-y-auto my-2">
+            {loadingLog ? (
+              <div className="py-12 flex flex-col items-center justify-center gap-2 text-xs text-muted-foreground">
+                <Loader2 className="w-5 h-5 animate-spin text-indigo-400" />
+                <span>Reading remote cron log &amp; status file...</span>
+              </div>
+            ) : (
+              <pre className="rounded-lg bg-black/90 border border-border p-3 text-[11px] font-mono text-zinc-200 whitespace-pre-wrap overflow-x-auto max-h-[55vh] select-text">
+                {logModalContent || 'No log output yet.'}
+              </pre>
+            )}
+          </div>
+
+          <DialogFooter className="gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={loadingLog || !logModalSchedule}
+              onClick={() => logModalSchedule && handleViewScheduleLog(logModalSchedule)}
+              className="gap-1.5 text-xs"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loadingLog ? 'animate-spin' : ''}`} />
+              Refresh Log
+            </Button>
+            {logModalSchedule && (
+              <Button
+                size="sm"
+                onClick={async () => {
+                  const target = logModalSchedule;
+                  await handleRunScheduleNow(target);
+                  await handleViewScheduleLog(target);
+                }}
+                className="gap-1.5 text-xs bg-indigo-600 hover:bg-indigo-500 text-white"
+              >
+                <Play className="w-3.5 h-3.5" />
+                Run Now &amp; Refresh
+              </Button>
+            )}
+            <Button variant="ghost" size="sm" onClick={() => setLogModalOpen(false)}>
+              Close
             </Button>
           </DialogFooter>
         </DialogContent>

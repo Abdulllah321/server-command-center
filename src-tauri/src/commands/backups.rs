@@ -2893,6 +2893,76 @@ fi
     Ok(schedules)
 }
 
+#[tauri::command]
+pub async fn get_backup_schedule_log(
+    state: tauri::State<'_, AppState>,
+    app_handle: tauri::AppHandle,
+    server_id: String,
+    schedule_id: String,
+) -> CommandResult<String> {
+    if server_id.trim().is_empty() || schedule_id.trim().is_empty() {
+        return Err(CommandError::Validation(
+            "Server ID and Schedule ID are required".into(),
+        ));
+    }
+
+    let remote_script_path: Option<String> = {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|e| CommandError::Database(e.to_string()))?;
+        conn.query_row(
+            "SELECT remote_script_path FROM backup_schedules WHERE id = ?1 AND server_id = ?2",
+            rusqlite::params![schedule_id, server_id],
+            |row| row.get(0),
+        )
+        .ok()
+        .flatten()
+    };
+
+    let sudo = resolve_sudo_context(&state.db, &server_id)?;
+    let session_arc = state
+        .session_manager
+        .get_or_connect(server_id, state.db.clone(), app_handle)
+        .await?;
+    let mut session = session_arc.lock().await;
+
+    let explicit_base = remote_script_path
+        .as_deref()
+        .map(|p| p.trim_end_matches(".sh").to_string());
+
+    let cmd = if let Some(base) = explicit_base {
+        format!(
+            r#"
+echo "=== STATUS ==="
+cat "{base}.status" 2>/dev/null || cat "/var/scripts/scc_backup_{id}.status" 2>/dev/null || cat "/root/.scc_backups/scc_backup_{id}.status" 2>/dev/null || cat "$HOME/.scc_backups/scc_backup_{id}.status" 2>/dev/null || echo "No status file yet"
+echo ""
+echo "=== CRON LOG (last 200 lines) ==="
+(tail -n 200 "{base}.log" 2>/dev/null || tail -n 200 "/var/scripts/scc_backup_{id}.log" 2>/dev/null || tail -n 200 "/root/.scc_backups/scc_backup_{id}.log" 2>/dev/null || tail -n 200 "$HOME/.scc_backups/scc_backup_{id}.log" 2>/dev/null) || echo "No log output recorded yet. Click 'Run Now' to test immediately."
+"#,
+            base = base,
+            id = schedule_id
+        )
+    } else {
+        format!(
+            r#"
+echo "=== STATUS ==="
+cat "/var/scripts/scc_backup_{id}.status" 2>/dev/null || cat "/root/.scc_backups/scc_backup_{id}.status" 2>/dev/null || cat "$HOME/.scc_backups/scc_backup_{id}.status" 2>/dev/null || echo "No status file yet"
+echo ""
+echo "=== CRON LOG (last 200 lines) ==="
+(tail -n 200 "/var/scripts/scc_backup_{id}.log" 2>/dev/null || tail -n 200 "/root/.scc_backups/scc_backup_{id}.log" 2>/dev/null || tail -n 200 "$HOME/.scc_backups/scc_backup_{id}.log" 2>/dev/null) || echo "No log output recorded yet. Click 'Run Now' to test immediately."
+"#,
+            id = schedule_id
+        )
+    };
+
+    let out = exec_privileged_bash(&mut session, &sudo, &cmd, Duration::from_secs(15)).await?;
+    let combined = format!("{}\n{}", out.stdout.trim(), out.stderr.trim())
+        .trim()
+        .to_string();
+    Ok(crate::secrets::redact::redact_secrets(&combined))
+}
+
 async fn install_schedule_on_server(
     db: &std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>,
     session_manager: &crate::ssh::session_manager::SessionManager,

@@ -1736,6 +1736,13 @@ export const syncLiveDbToStaging = async (
   return await invoke('sync_live_db_to_staging', { options });
 };
 
+export const getBackupScheduleLog = async (
+  serverId: string,
+  scheduleId: string
+): Promise<string> => {
+  return await invoke('get_backup_schedule_log', { serverId, scheduleId });
+};
+
 // ==========================================
 // Terminal Root Elevation (sudo -i) & Password Helpers
 // ==========================================

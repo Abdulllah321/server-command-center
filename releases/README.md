@@ -3,14 +3,15 @@
 All versioned releases, release notes, and changelogs for **Server Command Center** (Powered by [Falah Tech](https://falah-tech.com)).
 
 - **Full Consolidated Changelog**: [CHANGELOG.md](./CHANGELOG.md)
-- **Latest Release**: [v1.6.4](./v1.6.4.md) (2026-12-17)
+- **Latest Release**: [v1.6.5](./v1.6.5.md) (2026-12-17)
 - **GitHub Releases**: https://github.com/Abdulllah321/server-command-center/releases
 
 ## All Releases
 
 | Version | Date | Summary | Notes | GitHub |
 | :--- | :--- | :--- | :--- | :--- |
-| `v1.6.4` **(Latest)** | 2026-12-17 | 1-Click Terminal Root Elevation (sudo -i) & Keychain Password Copy: Non-root deploy users can now elevate to root (sudo -i) in 1 click insid... | [v1.6.4.md](./v1.6.4.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.6.4) |
+| `v1.6.5` **(Latest)** | 2026-12-17 | Cron Backup Log Viewer & Instant Failure Diagnostics: Inspect the exact remote execution log (/var/scripts/scc_backup_<id>.log) and status f... | [v1.6.5.md](./v1.6.5.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.6.5) |
+| `v1.6.4` | 2026-12-17 | 1-Click Terminal Root Elevation (sudo -i) & Keychain Password Copy: Non-root deploy users can now elevate to root (sudo -i) in 1 click insid... | [v1.6.4.md](./v1.6.4.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.6.4) |
 | `v1.6.3` | 2026-12-11 | Universal Right-Click Context Menu System: A full system-wide right-click context menu now works everywhere in the app — logs, terminal, PM2... | [v1.6.3.md](./v1.6.3.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.6.3) |
 | `v1.6.2` | 2026-12-11 | 1-Click Live -> Staging Database Sync: Dump your live PostgreSQL or MySQL database, stream it securely over SSH, take an automatic pre-sync ... | [v1.6.2.md](./v1.6.2.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.6.2) |
 | `v1.6.1` | 2026-12-05 | 1-Click GitHub Private Repo Auth & Deploy Key Fix: Eliminates "Invalid username or token / Password authentication is not supported" failure... | [v1.6.1.md](./v1.6.1.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.6.1) |

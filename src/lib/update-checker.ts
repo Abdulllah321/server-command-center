@@ -4,7 +4,7 @@
  * Powered by Falah Tech (falah-tech.com)
  */
 
-export const APP_VERSION = '1.6.4';
+export const APP_VERSION = '1.6.5';
 export const GITHUB_REPO = 'Abdulllah321/server-command-center';
 
 export interface DocumentedRelease {
@@ -16,6 +16,13 @@ export interface DocumentedRelease {
 }
 
 export const DOCUMENTED_CHANGELOGS: Record<string, DocumentedRelease> = {
+  'v1.6.5': {
+    summary: 'Cron Backup Log Viewer & Instant Failure Diagnostics: Inspect the exact remote execution log (/var/scripts/scc_backup_<id>.log) and status file for any scheduled DB cron job directly in Backups -> Server Cron Schedules, with 1-click Run Now & Refresh.',
+    highlights: [
+      '1-Click `Log` Button on Every Cron Schedule: Failed cron jobs highlight their `Log` button in red so you can immediately see whether the failure came from PostgreSQL auth, missing `pg_dump`, Dropbox OAuth2 refresh, or disk permissions.',
+      'Interactive Cron Log Modal: View the last 200 lines of remote cron output (with secrets redacted) and re-test immediately via `Run Now & Refresh`.'
+    ]
+  },
   'v1.6.4': {
     summary: '1-Click Terminal Root Elevation (sudo -i) & Keychain Password Copy: Non-root deploy users can now elevate to root (sudo -i) in 1 click inside the Terminal toolbar—automatically using their stored SSH/sudo Keychain password without echoing it or hunting for passwords.',
     highlights: [

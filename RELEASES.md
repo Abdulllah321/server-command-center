@@ -7,11 +7,11 @@ Official release binaries, installation instructions, build hashes, and changelo
 > **Release Tracking & Changelogs**:
 > - **All Releases Index**: [`releases/README.md`](./releases/README.md)
 > - **Consolidated Changelog**: [`releases/CHANGELOG.md`](./releases/CHANGELOG.md)
-> - **Latest Release Notes (`v1.6.4`)**: [`releases/v1.6.4.md`](./releases/v1.6.4.md)
+> - **Latest Release Notes (`v1.6.5`)**: [`releases/v1.6.5.md`](./releases/v1.6.5.md)
 
 ---
 
-## 📦 Version 1.6.4 (Latest Release)
+## 📦 Version 1.6.5 (Latest Release)
 
 *Release Date: December 17, 2026*  
 *Target Platforms: Windows 10/11 (x64) • Android 8.0+ (ARM64)*
@@ -20,7 +20,7 @@ Official release binaries, installation instructions, build hashes, and changelo
 
 | Platform | Format | Filename | Distribution Role |
 | :--- | :--- | :--- | :--- |
-| **Windows x64** | **Setup Installer (.exe)** | `Server.Command.Center_1.6.4_x64-setup.exe` | Recommended for desktop: installs Start Menu shortcuts, desktop icon, and uninstaller. |
+| **Windows x64** | **Setup Installer (.exe)** | `Server.Command.Center_1.6.5_x64-setup.exe` | Recommended for desktop: installs Start Menu shortcuts, desktop icon, and uninstaller. |
 | **Windows x64** | **Portable Binary (.exe)** | `server-command-center.exe` | Standalone single binary: portable, runs directly from USB or local drive without installation. |
 | **Android ARM64** | **Mobile APK (.apk)** | `server-command-center.apk` | Mobile app for Android 8.0+ devices. |
 | **Checksums** | **SHA-256 (.txt)** | `checksums-windows-x64.txt` | Cryptographic verification hashes for Windows x64 binaries. |
