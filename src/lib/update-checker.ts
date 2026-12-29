@@ -4,7 +4,7 @@
  * Powered by Falah Tech (falah-tech.com)
  */
 
-export const APP_VERSION = '1.9.0';
+export const APP_VERSION = '2.0.0';
 export const GITHUB_REPO = 'Abdulllah321/server-command-center';
 
 export interface DocumentedRelease {
@@ -16,6 +16,18 @@ export interface DocumentedRelease {
 }
 
 export const DOCUMENTED_CHANGELOGS: Record<string, DocumentedRelease> = {
+  'v2.0.0': {
+    summary: 'End-to-End Encrypted Multi-Device Sync (Laptop <-> PC <-> Mobile) & Global Disk Guard + 1-Click Server Cleaner: Merge all your servers, backup crons, CI/CD apps, Cloudflare configs, and encrypted Keychain secrets across every device via Secret GitHub Gist or offline AES-256-GCM bundles, and prevent 48GB disk spikes with live disk breakdown & automated weekly cleanup.',
+    highlights: [
+      'End-to-End Encrypted Multi-Device Sync (Settings -> Device Sync): Non-destructive 2-way merge across Laptop, Desktop PC, and Mobile using Argon2id + AES-256-GCM encryption—unifying servers, backup cron schedules, CI/CD apps, groups, Cloudflare accounts, and encrypted credentials via 1-Click Secret GitHub Gist or offline encrypted `.sccsync` bundles.',
+      'Global Disk Guard & 1-Click Server Cleaner (Server Overview): Live disk usage breakdown across `_build_tmp`/staging bombs, PM2 logs, systemd journalctl, APT cache, Docker build cache, `.scc_releases`, and Maildir storage—with 1-click `Reclaim Disk Space` and a toggleable Weekly Auto-Clean Cron (`/etc/cron.d/scc-disk-guard`, Sundays 4 AM).'
+    ],
+    features: [
+      'Added `get_sync_status`, `save_sync_github_token`, `export_encrypted_sync_bundle`, `import_encrypted_sync_bundle`, and `sync_with_github_gist` Tauri commands.',
+      'Added `inspect_server_disk_usage`, `reclaim_server_disk`, and `toggle_weekly_disk_guard_cron` Tauri commands.',
+      'Added `DeviceSyncPanel` tab in `Settings` and `DiskGuardCard` in `ServerDetail` Overview.'
+    ]
+  },
   'v1.9.0': {
     summary: 'Agency Mail Completion Pack: 1-Click SnappyMail Webmail (webmail.domain.com + HTTPS), SMTP Relay Fallback for Port 25 Bypass (Resend/Brevo/AWS SES/Mailgun/Postmark), Multi-Domain Mail Hosting with Per-Domain 2048-bit OpenDKIM, and Fail2ban Mail Brute-Force Shield.',
     highlights: [

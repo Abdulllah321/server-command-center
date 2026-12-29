@@ -2058,3 +2058,113 @@ export const addMailDomain = async (
 export const enableMailFail2ban = async (serverId: string): Promise<string> => {
   return await invoke('enable_mail_fail2ban', { serverId });
 };
+
+// ==========================================
+// Global Disk Guard & 1-Click Server Cleaner
+// ==========================================
+
+export interface DiskCategory {
+  id: string;
+  label: string;
+  path_hint: string;
+  size_mb: number;
+  reclaimable: boolean;
+}
+
+export interface DiskGuardReport {
+  total_mb: number;
+  used_mb: number;
+  free_mb: number;
+  used_pct: number;
+  weekly_auto_clean_enabled: boolean;
+  categories: DiskCategory[];
+}
+
+export interface ReclaimDiskOptions {
+  purge_build_temp: boolean;
+  flush_pm2_logs: boolean;
+  vacuum_journal: boolean;
+  clean_apt_cache: boolean;
+  prune_docker: boolean;
+  prune_old_releases: boolean;
+}
+
+export interface ReclaimDiskResult {
+  reclaimed_mb: number;
+  free_mb_after: number;
+  used_pct_after: number;
+  actions_taken: string[];
+}
+
+export const inspectServerDiskUsage = async (serverId: string): Promise<DiskGuardReport> => {
+  return await invoke('inspect_server_disk_usage', { serverId });
+};
+
+export const reclaimServerDisk = async (
+  serverId: string,
+  opts: ReclaimDiskOptions
+): Promise<ReclaimDiskResult> => {
+  return await invoke('reclaim_server_disk', { serverId, opts });
+};
+
+export const toggleWeeklyDiskGuardCron = async (
+  serverId: string,
+  enabled: boolean
+): Promise<string> => {
+  return await invoke('toggle_weekly_disk_guard_cron', { serverId, enabled });
+};
+
+// ==========================================
+// End-to-End Encrypted Multi-Device Sync (Laptop <-> PC <-> Mobile)
+// ==========================================
+
+export interface SyncConfigStatus {
+  has_github_token: boolean;
+  local_servers: number;
+  local_backup_schedules: number;
+  local_applications: number;
+}
+
+export interface SyncMergeSummary {
+  servers_merged: number;
+  backup_schedules_merged: number;
+  applications_merged: number;
+  secrets_restored: number;
+  total_rows_merged: number;
+  gist_id: string | null;
+  message: string;
+}
+
+export const getSyncStatus = async (): Promise<SyncConfigStatus> => {
+  return await invoke('get_sync_status');
+};
+
+export const saveSyncGithubToken = async (githubToken: string): Promise<string> => {
+  return await invoke('save_sync_github_token', { githubToken });
+};
+
+export const exportEncryptedSyncBundle = async (
+  passphrase: string,
+  includeSecrets = true
+): Promise<string> => {
+  return await invoke('export_encrypted_sync_bundle', { passphrase, includeSecrets });
+};
+
+export const importEncryptedSyncBundle = async (
+  bundleJson: string,
+  passphrase: string
+): Promise<SyncMergeSummary> => {
+  return await invoke('import_encrypted_sync_bundle', { bundleJson, passphrase });
+};
+
+export const syncWithGithubGist = async (
+  passphrase: string,
+  gistId?: string,
+  includeSecrets = true
+): Promise<SyncMergeSummary> => {
+  return await invoke('sync_with_github_gist', {
+    passphrase,
+    gistId: gistId || null,
+    includeSecrets,
+  });
+};

@@ -55,6 +55,7 @@ import { DatabaseManager } from '@/features/databases/components/DatabaseManager
 import { CronManager } from '@/features/cron/components/CronManager';
 import { MailServerManager } from '@/features/mail/components/MailServerManager';
 import { HistoricalMetricsCharts } from '@/features/health/components/HistoricalMetricsCharts';
+import { DiskGuardCard } from '@/features/health/components/DiskGuardCard';
 import { ProcessConsumersTable } from '@/features/health/components/ProcessConsumersTable';
 import { SslExpiryWatchdogAlert } from '@/features/nginx/components/SslExpiryWatchdogAlert';
 import { ServerAlertBanner } from '@/features/alerts/components/ServerAlertBanner';
@@ -602,6 +603,9 @@ export const ServerDetail: React.FC<ServerDetailProps> = ({
           </div>
           
           <HealthWidget serverId={id} variant="full" pollInterval={activeTab === 'overview' ? 10000 : 0} />
+          
+          {/* Global Disk Guard & 1-Click Server Cleaner */}
+          <DiskGuardCard serverId={id} />
           
           {/* Historical Resource Telemetry Timeline */}
           <HistoricalMetricsCharts serverId={id} />

@@ -6,6 +6,7 @@ import { KnownHostsManager } from '@/features/settings/components/KnownHostsMana
 import { GeneralPreferences } from '@/features/settings/components/GeneralPreferences';
 import { UpdateTracker } from '@/features/settings/components/UpdateTracker';
 import { SystemBackupOrchestrator } from '@/features/backups/components/SystemBackupOrchestrator';
+import { DeviceSyncPanel } from '@/features/settings/components/DeviceSyncPanel';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Badge } from '@/components/ui/badge';
 import { 
@@ -17,7 +18,8 @@ import {
   Sparkles,
   Cloud,
   Lock, 
-  Unlock 
+  Unlock,
+  RefreshCw
 } from 'lucide-react';
 import { useVaultStore } from '@/stores/use-vault-store';
 import { cn } from 'cn';
@@ -41,6 +43,14 @@ export const Settings = () => {
   };
 
   const SETTINGS_TABS = [
+    {
+      id: 'sync',
+      label: 'Device Sync (PC / Laptop / Mobile)',
+      shortLabel: 'Device Sync',
+      icon: RefreshCw,
+      accentColor: 'text-sky-400',
+      accentBg: 'bg-sky-400'
+    },
     { 
       id: 'vault', 
       label: 'Vault & Credentials', 
@@ -146,6 +156,11 @@ export const Settings = () => {
             })}
           </TabsList>
         </div>
+
+        {/* Tab 0: Encrypted Multi-Device Sync */}
+        <TabsContent value="sync" className="flex-1 mt-6 overflow-y-auto pr-2 space-y-6">
+          <DeviceSyncPanel />
+        </TabsContent>
 
         {/* Tab 1: Vault & Credentials */}
         <TabsContent value="vault" className="flex-1 mt-6 overflow-y-auto pr-2 space-y-6">

@@ -30,5 +30,7 @@ pub mod cron;
 pub mod metrics;
 pub mod provision;
 pub mod mail;
+pub mod disk_guard;
+pub mod sync;
 
 

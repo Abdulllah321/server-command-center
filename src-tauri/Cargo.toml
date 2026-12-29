@@ -1,6 +1,6 @@
 [package]
 name = "server-command-center"
-version = "1.9.0"
+version = "2.0.0"
 description = "Server Command Center Desktop Application"
 authors = ["Falah Tech (falah-tech.com)"]
 edition = "2021"
