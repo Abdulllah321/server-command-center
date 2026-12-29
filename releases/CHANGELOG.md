@@ -4,6 +4,21 @@ All notable changes to **Server Command Center** are documented here. Individual
 
 ---
 
+## [v2.0.1](https://github.com/Abdulllah321/server-command-center/releases/tag/v2.0.1) — 2026-12-29
+*Full notes: [v2.0.1.md](./v2.0.1.md)*
+
+Zero-CMD Silent 1-Click Auto-Updater & Global Top Update Banner: Eliminates the flashing CMD window and manual Next/Next/Finish installer wizard—updates now display a persistent top-of-screen banner with a 1-click Update & Relaunch CTA that downloads silently, installs with /S, and relaunches automatically.
+
+### Highlights
+- Global Top Update Banner with 1-Click CTA: Automatically checks GitHub Releases on launch and every 30 minutes, displaying a sleek banner at the top of every screen with an inline progress bar, `Update & Relaunch` CTA, and `What's New` link—no need to hunt inside Settings.
+- Zero-CMD Silent Installer & Auto-Relaunch: Added `CREATE_NO_WINDOW` to the updater downloader and silent `/S` NSIS execution (plus portable `.exe` atomic swap) with automatic app relaunch—zero black CMD flashes and zero manual Next/Next clicks.
+
+### Fixes
+- Fixed flashing CMD console window when downloading updates via `curl.exe` on Windows.
+- Eliminated manual NSIS installer wizard clicks by passing `/S` silently and auto-relaunching the updated executable.
+
+---
+
 ## [v2.0.0](https://github.com/Abdulllah321/server-command-center/releases/tag/v2.0.0) — 2026-12-29
 *Full notes: [v2.0.0.md](./v2.0.0.md)*
 

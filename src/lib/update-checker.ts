@@ -4,7 +4,7 @@
  * Powered by Falah Tech (falah-tech.com)
  */
 
-export const APP_VERSION = '2.0.0';
+export const APP_VERSION = '2.0.1';
 export const GITHUB_REPO = 'Abdulllah321/server-command-center';
 
 export interface DocumentedRelease {
@@ -16,6 +16,17 @@ export interface DocumentedRelease {
 }
 
 export const DOCUMENTED_CHANGELOGS: Record<string, DocumentedRelease> = {
+  'v2.0.1': {
+    summary: 'Zero-CMD Silent 1-Click Auto-Updater & Global Top Update Banner: Eliminates the flashing CMD window and manual Next/Next/Finish installer wizard—updates now display a persistent top-of-screen banner with a 1-click Update & Relaunch CTA that downloads silently, installs with /S, and relaunches automatically.',
+    highlights: [
+      'Global Top Update Banner with 1-Click CTA: Automatically checks GitHub Releases on launch and every 30 minutes, displaying a sleek banner at the top of every screen with an inline progress bar, `Update & Relaunch` CTA, and `What\'s New` link—no need to hunt inside Settings.',
+      'Zero-CMD Silent Installer & Auto-Relaunch: Added `CREATE_NO_WINDOW` to the updater downloader and silent `/S` NSIS execution (plus portable `.exe` atomic swap) with automatic app relaunch—zero black CMD flashes and zero manual Next/Next clicks.'
+    ],
+    fixes: [
+      'Fixed flashing CMD console window when downloading updates via `curl.exe` on Windows.',
+      'Eliminated manual NSIS installer wizard clicks by passing `/S` silently and auto-relaunching the updated executable.'
+    ]
+  },
   'v2.0.0': {
     summary: 'End-to-End Encrypted Multi-Device Sync (Laptop <-> PC <-> Mobile) & Global Disk Guard + 1-Click Server Cleaner: Merge all your servers, backup crons, CI/CD apps, Cloudflare configs, and encrypted Keychain secrets across every device via Secret GitHub Gist or offline AES-256-GCM bundles, and prevent 48GB disk spikes with live disk breakdown & automated weekly cleanup.',
     highlights: [

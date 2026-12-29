@@ -3,14 +3,15 @@
 All versioned releases, release notes, and changelogs for **Server Command Center** (Powered by [Falah Tech](https://falah-tech.com)).
 
 - **Full Consolidated Changelog**: [CHANGELOG.md](./CHANGELOG.md)
-- **Latest Release**: [v2.0.0](./v2.0.0.md) (2026-12-29)
+- **Latest Release**: [v2.0.1](./v2.0.1.md) (2026-12-29)
 - **GitHub Releases**: https://github.com/Abdulllah321/server-command-center/releases
 
 ## All Releases
 
 | Version | Date | Summary | Notes | GitHub |
 | :--- | :--- | :--- | :--- | :--- |
-| `v2.0.0` **(Latest)** | 2026-12-29 | End-to-End Encrypted Multi-Device Sync (Laptop <-> PC <-> Mobile) & Global Disk Guard + 1-Click Server Cleaner: Merge all your servers, back... | [v2.0.0.md](./v2.0.0.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v2.0.0) |
+| `v2.0.1` **(Latest)** | 2026-12-29 | Zero-CMD Silent 1-Click Auto-Updater & Global Top Update Banner: Eliminates the flashing CMD window and manual Next/Next/Finish installer wi... | [v2.0.1.md](./v2.0.1.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v2.0.1) |
+| `v2.0.0` | 2026-12-29 | End-to-End Encrypted Multi-Device Sync (Laptop <-> PC <-> Mobile) & Global Disk Guard + 1-Click Server Cleaner: Merge all your servers, back... | [v2.0.0.md](./v2.0.0.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v2.0.0) |
 | `v1.9.0` | 2026-12-29 | Agency Mail Completion Pack: 1-Click SnappyMail Webmail (webmail.domain.com + HTTPS), SMTP Relay Fallback for Port 25 Bypass (Resend/Brevo/A... | [v1.9.0.md](./v1.9.0.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.9.0) |
 | `v1.6.5` | 2026-12-17 | Cron Backup Log Viewer & Instant Failure Diagnostics: Inspect the exact remote execution log (/var/scripts/scc_backup_<id>.log) and status f... | [v1.6.5.md](./v1.6.5.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.6.5) |
 | `v1.6.4` | 2026-12-17 | 1-Click Terminal Root Elevation (sudo -i) & Keychain Password Copy: Non-root deploy users can now elevate to root (sudo -i) in 1 click insid... | [v1.6.4.md](./v1.6.4.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.6.4) |

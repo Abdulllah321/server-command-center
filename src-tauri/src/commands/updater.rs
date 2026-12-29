@@ -73,8 +73,14 @@ pub async fn download_and_install_update(
     // Remove any previous partial download
     let _ = tokio::fs::remove_file(&target_file).await;
 
-    // Spawn curl.exe (standard on modern Windows) to download with redirect following
-    let mut child = tokio::process::Command::new("curl.exe")
+    // Spawn curl.exe silently (CREATE_NO_WINDOW on Windows so no CMD window ever flashes)
+    let mut cmd = tokio::process::Command::new("curl.exe");
+    #[cfg(target_os = "windows")]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = cmd
         .args(["-L", "-f", "-s", "-o"])
         .arg(&target_file)
         .arg(&payload.download_url)
@@ -121,15 +127,83 @@ pub async fn download_and_install_update(
         percent: 100,
     });
 
-    // Launch the downloaded installer
+    // Launch silent zero-click installer & auto-relaunch (no CMD window, no Next/Next wizard)
     #[cfg(target_os = "windows")]
     {
-        std::process::Command::new(&target_file)
-            .spawn()
-            .map_err(|e| CommandError::Internal(format!("Failed to launch installer executable: {}", e)))?;
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        const DETACHED_PROCESS: u32 = 0x00000008;
 
-        // Give installer process time to detach before terminating the current process
-        tokio::time::sleep(Duration::from_millis(600)).await;
+        let current_pid = std::process::id();
+        let current_exe = std::env::current_exe()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let target_str = target_file.to_string_lossy().to_string();
+        let is_setup_installer = safe_filename.to_ascii_lowercase().contains("setup");
+
+        let esc = |s: &str| s.replace('\'', "''");
+        let ps_script = if is_setup_installer {
+            format!(
+                r#"
+$ErrorActionPreference = 'SilentlyContinue'
+try {{ Wait-Process -Id {pid} -Timeout 15 }} catch {{ Start-Sleep -Seconds 2 }}
+Start-Sleep -Milliseconds 500
+Start-Process -FilePath '{installer}' -ArgumentList '/S' -Wait -WindowStyle Hidden
+$appExe = '{current_exe}'
+if (-not (Test-Path $appExe)) {{
+  $candidates = @(
+    (Join-Path $env:LOCALAPPDATA 'Server Command Center\server-command-center.exe'),
+    (Join-Path $env:LOCALAPPDATA 'Programs\server-command-center\server-command-center.exe')
+  )
+  foreach ($c in $candidates) {{ if (Test-Path $c) {{ $appExe = $c; break }} }}
+}}
+if (Test-Path $appExe) {{
+  Start-Process -FilePath $appExe
+}}
+Remove-Item -Force '{installer}' -ErrorAction SilentlyContinue
+"#,
+                pid = current_pid,
+                installer = esc(&target_str),
+                current_exe = esc(&current_exe),
+            )
+        } else {
+            // Portable binary in-place atomic swap + relaunch
+            format!(
+                r#"
+$ErrorActionPreference = 'SilentlyContinue'
+try {{ Wait-Process -Id {pid} -Timeout 15 }} catch {{ Start-Sleep -Seconds 2 }}
+Start-Sleep -Milliseconds 500
+$dest = '{current_exe}'
+if ($dest -and (Test-Path '{installer}')) {{
+  Copy-Item -Force '{installer}' $dest
+  Start-Process -FilePath $dest
+  Remove-Item -Force '{installer}' -ErrorAction SilentlyContinue
+}} else {{
+  Start-Process -FilePath '{installer}'
+}}
+"#,
+                pid = current_pid,
+                installer = esc(&target_str),
+                current_exe = esc(&current_exe),
+            )
+        };
+
+        std::process::Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                &ps_script,
+            ])
+            .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+            .spawn()
+            .map_err(|e| CommandError::Internal(format!("Failed to start silent updater: {}", e)))?;
+
+        tokio::time::sleep(Duration::from_millis(400)).await;
         app_handle.exit(0);
     }
 
