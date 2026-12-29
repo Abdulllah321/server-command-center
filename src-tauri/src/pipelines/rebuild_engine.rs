@@ -54,8 +54,8 @@ pub async fn run_pipeline(
             continue_on_error: false,
         },
         RebuildStep {
-            label: "Check disk space".into(),
-            command: "df -m / | awk 'NR==2 {if ($4 < 500) {print \"Insufficient disk space: \" $4 \" MB available. Need at least 500 MB.\"; exit 1} else {print \"Disk space OK: \" $4 \" MB available\"}}'".into(),
+            label: "Check disk space & purge stale temp".into(),
+            command: "TARGET_DIR=\"{{repo_path}}\"; [ -z \"$TARGET_DIR\" ] || [ ! -d \"$TARGET_DIR\" ] && TARGET_DIR=\"/\"; STAGE_ID=$(printf '%s' \"$TARGET_DIR\" | md5sum | cut -c1-12); rm -rf \"/tmp/scc-stage-$STAGE_ID\" \"$TARGET_DIR/_build_tmp\" 2>/dev/null || true; df -Pm \"$TARGET_DIR\" | awk 'NR==2 {gsub(/%/,\"\",$5); if ($4 < 1500 || $5 >= 95) {print \"Insufficient disk space on \" $6 \": \" $4 \" MB available (\" $5 \"% used). Need at least 1500 MB free and <95% usage.\"; exit 1} else {print \"Disk space OK on \" $6 \": \" $4 \" MB available (\" $5 \"% used)\"}}'".into(),
             continue_on_error: false,
         }
     ];
@@ -175,15 +175,15 @@ pub async fn run_pipeline(
                     } else {
                         cmd = cmd.replace("{{pm2_name}}", &app_name_clone);
                     }
-                    if let Some(ref rpath) = repo_path_clone {
-                        let trimmed = rpath.trim();
-                        if !trimmed.is_empty() 
-                            && !cmd.starts_with("echo ") 
-                            && !cmd.starts_with("df ") 
-                            && !cmd.starts_with("cd ") 
-                        {
-                            cmd = format!("cd \"{}\" && {}", trimmed, cmd);
-                        }
+                    let repo_val = repo_path_clone.as_deref().map(|s| s.trim()).unwrap_or("");
+                    cmd = cmd.replace("{{repo_path}}", repo_val);
+                    if !repo_val.is_empty()
+                        && !cmd.starts_with("echo ")
+                        && !cmd.starts_with("df ")
+                        && !cmd.starts_with("TARGET_DIR=")
+                        && !cmd.starts_with("cd ")
+                    {
+                        cmd = format!("cd \"{}\" && {}", repo_val, cmd);
                     }
                     cmd
                 };
@@ -275,6 +275,30 @@ pub async fn run_pipeline(
                         );
                     }
                     break;
+                }
+            }
+
+            // Guaranteed staging cleanup on failure or abort so temp folders can never grow into a disk bomb
+            if !overall_success {
+                if let Some(ref rpath) = repo_path_clone {
+                    let trimmed = rpath.trim();
+                    if !trimmed.is_empty() && trimmed.starts_with('/') && !trimmed.contains("..") {
+                        let cleanup_cmd = format!(
+                            "STAGE_ID=$(printf '%s' \"{path}\" | md5sum | cut -c1-12); rm -rf \"/tmp/scc-stage-$STAGE_ID\" \"{path}/_build_tmp\" 2>/dev/null || true",
+                            path = trimmed
+                        );
+                        if let Ok(mut ch) = session.channel_open_session().await {
+                            let _ = ch.exec(true, cleanup_cmd.as_str()).await;
+                            let _ = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+                                while let Some(msg) = ch.wait().await {
+                                    if matches!(msg, ChannelMsg::Close) {
+                                        break;
+                                    }
+                                }
+                            }).await;
+                            let _ = ch.close().await;
+                        }
+                    }
                 }
             }
         } else {

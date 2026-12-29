@@ -80,7 +80,7 @@ pub struct CloudflareZoneOverview {
     pub waf_error: Option<String>,
 }
 
-fn load_cf_token(account_id: &str) -> CommandResult<String> {
+pub(crate) fn load_cf_token(account_id: &str) -> CommandResult<String> {
     let clean = account_id.trim();
     if clean.is_empty() {
         return Err(CommandError::Validation("Cloudflare account ID is required".into()));
@@ -93,7 +93,7 @@ fn load_cf_token(account_id: &str) -> CommandResult<String> {
     Ok(token)
 }
 
-async fn cf_api_request(
+pub(crate) async fn cf_api_request(
     method: &str,
     path: &str,
     token: &str,

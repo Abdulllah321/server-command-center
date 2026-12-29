@@ -4,6 +4,24 @@ All notable changes to **Server Command Center** are documented here. Individual
 
 ---
 
+## [v1.9.0](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.9.0) — 2026-12-29
+*Full notes: [v1.9.0.md](./v1.9.0.md)*
+
+Agency Mail Completion Pack: 1-Click SnappyMail Webmail (webmail.domain.com + HTTPS), SMTP Relay Fallback for Port 25 Bypass (Resend/Brevo/AWS SES/Mailgun/Postmark), Multi-Domain Mail Hosting with Per-Domain 2048-bit OpenDKIM, and Fail2ban Mail Brute-Force Shield.
+
+### Highlights
+- 1-Click SnappyMail Webmail: Auto-installs lightweight SnappyMail via Nginx + PHP-FPM + Let's Encrypt SSL at `https://webmail.<domain>` so clients can log in from any browser.
+- SMTP Relay Fallback (Port 25 Bypass): One-click presets for Resend, Brevo, AWS SES, Mailgun, and Postmark configure Postfix `relayhost` + SASL over port 587 with encrypted credentials—solving VPS providers that block outbound port 25.
+- Multi-Domain Mail & Per-Domain DKIM: Add unlimited client domains on one VPS, each with its own isolated 2048-bit OpenDKIM key and DNS blueprint.
+- Fail2ban Mail Brute-Force Shield: 1-click enables hardened `postfix`, `postfix-sasl`, and `dovecot` Fail2ban jails (5 retries -> 1h ban).
+
+### Features
+- Added `install_webmail`, `configure_smtp_relay`, `add_mail_domain`, and `enable_mail_fail2ban` Tauri backend commands.
+- Extended `get_mail_server_status` to detect hosted mail domains, active SMTP relay host, installed SnappyMail URL, and Fail2ban mail shield status.
+- Added the `Webmail, Relay & Domains` sub-tab in `MailServerManager`.
+
+---
+
 ## [v1.6.5](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.6.5) — 2026-12-17
 *Full notes: [v1.6.5.md](./v1.6.5.md)*
 
@@ -48,7 +66,7 @@ Universal Right-Click Context Menu System: A full system-wide right-click contex
 
 ---
 
-## [v1.6.2](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.6.2) — 2026-12-11
+## [v1.6.2](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.6.2) — 2026-12-07
 *Full notes: [v1.6.2.md](./v1.6.2.md)*
 
 1-Click Live -> Staging Database Sync: Dump your live PostgreSQL or MySQL database, stream it securely over SSH, take an automatic pre-sync Staging safety backup, and restore onto Staging (with optional table exclusions & post-sync SQL) in one click.

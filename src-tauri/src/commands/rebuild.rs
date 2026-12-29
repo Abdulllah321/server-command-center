@@ -39,21 +39,21 @@ pub fn seed_builtin_profiles(conn: &rusqlite::Connection) -> CommandResult<()> {
         (
             "Next.js (Zero-Downtime Staging Swap)",
             vec![
-                RebuildStep { label: "1. Pre-flight & Git Pull".into(), command: "git fetch origin -q && git pull origin main -q".into(), continue_on_error: false },
-                RebuildStep { label: "2. Isolated Staging Preparation".into(), command: "export NODE_OPTIONS=\"--max-old-space-size=3072\" && rm -rf _build_tmp && mkdir -p _build_tmp && rsync -a --exclude='node_modules' --exclude='.next' --exclude='dist' ./ _build_tmp/".into(), continue_on_error: false },
-                RebuildStep { label: "3. Cached Dependency Check".into(), command: "cd _build_tmp && if [ -f bun.lockb ] || [ -f bun.lock ]; then LFILE=$([ -f bun.lockb ] && echo \"bun.lockb\" || echo \"bun.lock\"); NHASH=$(sha256sum \"$LFILE\" | awk '{print $1}'); OHASH=$([ -f ../.lockfile.hash ] && cat ../.lockfile.hash || echo \"\"); if [ \"$NHASH\" = \"$OHASH\" ] && [ -d ../node_modules ]; then cp -al ../node_modules ./node_modules 2>/dev/null || cp -r ../node_modules ./node_modules; else (bun install --silent || npm install --silent); echo \"$NHASH\" > ../.lockfile.hash; fi; else (bun install --silent || npm install --silent); fi".into(), continue_on_error: false },
-                RebuildStep { label: "4. Compile Staged Next.js Build".into(), command: "cd _build_tmp && (bun run build || npm run build)".into(), continue_on_error: false },
-                RebuildStep { label: "5. Atomic .next Swap & Rollback Point".into(), command: "rm -rf .next.bak && ([ -d .next ] && mv .next .next.bak || true) && mv _build_tmp/.next .next && ([ -d _build_tmp/node_modules ] && rm -rf node_modules && mv _build_tmp/node_modules node_modules || true) && rm -rf _build_tmp".into(), continue_on_error: false },
+                RebuildStep { label: "1. Pre-flight & Git Pull".into(), command: "git fetch origin -q && git pull origin $(git rev-parse --abbrev-ref HEAD) -q".into(), continue_on_error: false },
+                RebuildStep { label: "2. Isolated External Staging".into(), command: "export NODE_OPTIONS=\"--max-old-space-size=3072\" && STAGE=\"/tmp/scc-stage-$(printf '%s' \"$PWD\" | md5sum | cut -c1-12)\" && rm -rf \"$STAGE\" _build_tmp && mkdir -p \"$STAGE\" && rsync -a --exclude='_build_tmp' --exclude='.scc_releases' --exclude='node_modules' --exclude='.next' --exclude='.next.bak' --exclude='dist' --exclude='.git' --exclude='*.log' ./ \"$STAGE/\"".into(), continue_on_error: false },
+                RebuildStep { label: "3. Cached Dependency Check".into(), command: "STAGE=\"/tmp/scc-stage-$(printf '%s' \"$PWD\" | md5sum | cut -c1-12)\" && ORIGIN=\"$PWD\" && cd \"$STAGE\" && if [ -f bun.lockb ] || [ -f bun.lock ]; then LFILE=$([ -f bun.lockb ] && echo \"bun.lockb\" || echo \"bun.lock\"); NHASH=$(sha256sum \"$LFILE\" | awk '{print $1}'); OHASH=$([ -f \"$ORIGIN/.lockfile.hash\" ] && cat \"$ORIGIN/.lockfile.hash\" || echo \"\"); if [ \"$NHASH\" = \"$OHASH\" ] && [ -d \"$ORIGIN/node_modules\" ]; then cp -al \"$ORIGIN/node_modules\" ./node_modules 2>/dev/null || ln -s \"$ORIGIN/node_modules\" ./node_modules; else (bun install --silent || npm install --silent); echo \"$NHASH\" > \"$ORIGIN/.lockfile.hash\"; fi; else (bun install --silent || npm install --silent); fi".into(), continue_on_error: false },
+                RebuildStep { label: "4. Compile Staged Next.js Build".into(), command: "export NODE_OPTIONS=\"--max-old-space-size=3072\" && STAGE=\"/tmp/scc-stage-$(printf '%s' \"$PWD\" | md5sum | cut -c1-12)\" && cd \"$STAGE\" && (bun run build || npm run build)".into(), continue_on_error: false },
+                RebuildStep { label: "5. Atomic Swap & Immutable Release (Keep 3)".into(), command: "STAGE=\"/tmp/scc-stage-$(printf '%s' \"$PWD\" | md5sum | cut -c1-12)\" && REL_ID=\"$(date -u +%Y%m%dT%H%M%SZ)_$(git rev-parse --short HEAD 2>/dev/null || echo manual)\" && BRANCH=\"$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo main)\" && MSG=\"$(git log -1 --pretty=%s 2>/dev/null | tr '\"\\n\\r' ' ' | cut -c1-120)\" && mkdir -p \".scc_releases/$REL_ID\" && (cp -al \"$STAGE/.next\" \".scc_releases/$REL_ID/.next\" 2>/dev/null || cp -a \"$STAGE/.next\" \".scc_releases/$REL_ID/.next\") && printf '{\"id\":\"%s\",\"commit\":\"%s\",\"branch\":\"%s\",\"message\":\"%s\",\"artifact\":\".next\",\"created_at\":\"%s\"}\\n' \"$REL_ID\" \"$(git rev-parse --short HEAD 2>/dev/null || echo unknown)\" \"$BRANCH\" \"$MSG\" \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\" > \".scc_releases/$REL_ID/meta.json\" && rm -rf .next.bak && ([ -d .next ] && mv .next .next.bak || true) && mv \"$STAGE/.next\" .next && ([ -d \"$STAGE/node_modules\" ] && [ ! -L \"$STAGE/node_modules\" ] && rm -rf node_modules && mv \"$STAGE/node_modules\" node_modules || true) && printf '%s' \"$REL_ID\" > .scc_releases/CURRENT && rm -rf \"$STAGE\" _build_tmp && ls -1dt .scc_releases/2* 2>/dev/null | tail -n +4 | xargs -r rm -rf".into(), continue_on_error: false },
                 RebuildStep { label: "6. PM2 Zero-Downtime Cluster Reload".into(), command: "if pm2 show {{pm2_name}} >/dev/null 2>&1; then if ! pm2 reload {{pm2_name}} --update-env; then echo \"Reload failed, rolling back .next...\"; rm -rf .next; mv .next.bak .next; pm2 reload {{pm2_name}} --update-env; exit 1; fi; else pm2 start \"bun run start\" --name \"{{pm2_name}}\" -i 2 --wait-ready || pm2 start npm --name \"{{pm2_name}}\" -i 2 -- start; pm2 save >/dev/null 2>&1 || true; fi".into(), continue_on_error: false },
             ],
         ),
         (
             "NestJS (Zero-Downtime Prisma Sync & Cluster Reload)",
             vec![
-                RebuildStep { label: "1. Pre-flight & Git Pull".into(), command: "git fetch origin -q && git pull origin main -q".into(), continue_on_error: false },
+                RebuildStep { label: "1. Pre-flight & Git Pull".into(), command: "git fetch origin -q && git pull origin $(git rev-parse --abbrev-ref HEAD) -q".into(), continue_on_error: false },
                 RebuildStep { label: "2. Install Dependencies".into(), command: "export NODE_OPTIONS=\"--max-old-space-size=3072\" && (bun install --silent || npm install --silent)".into(), continue_on_error: false },
                 RebuildStep { label: "3. Prisma Master & Tenant Sync".into(), command: "(bun run prisma:master:generate >/dev/null 2>&1 || true) && (bun run prisma:master:push >/dev/null 2>&1 || true) && (bun run prisma:tenant:generate >/dev/null 2>&1 || true) && (bun run prisma:tenant:push >/dev/null 2>&1 || true)".into(), continue_on_error: false },
-                RebuildStep { label: "4. Compile NestJS Build".into(), command: "bun run build || npm run build".into(), continue_on_error: false },
+                RebuildStep { label: "4. Compile NestJS Build & Snapshot Release".into(), command: "(bun run build || npm run build) && REL_ID=\"$(date -u +%Y%m%dT%H%M%SZ)_$(git rev-parse --short HEAD 2>/dev/null || echo manual)\" && BRANCH=\"$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo main)\" && MSG=\"$(git log -1 --pretty=%s 2>/dev/null | tr '\"\\n\\r' ' ' | cut -c1-120)\" && mkdir -p \".scc_releases/$REL_ID\" && ([ -d dist ] && (cp -al dist \".scc_releases/$REL_ID/dist\" 2>/dev/null || cp -a dist \".scc_releases/$REL_ID/dist\") || true) && printf '{\"id\":\"%s\",\"commit\":\"%s\",\"branch\":\"%s\",\"message\":\"%s\",\"artifact\":\"dist\",\"created_at\":\"%s\"}\\n' \"$REL_ID\" \"$(git rev-parse --short HEAD 2>/dev/null || echo unknown)\" \"$BRANCH\" \"$MSG\" \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\" > \".scc_releases/$REL_ID/meta.json\" && printf '%s' \"$REL_ID\" > .scc_releases/CURRENT && ls -1dt .scc_releases/2* 2>/dev/null | tail -n +4 | xargs -r rm -rf".into(), continue_on_error: false },
                 RebuildStep { label: "5. PM2 Zero-Downtime Cluster Reload".into(), command: "MAIN=\"dist/main.js\"; [ ! -f \"$MAIN\" ] && [ -f \"dist/src/main.js\" ] && MAIN=\"dist/src/main.js\"; if pm2 show {{pm2_name}} >/dev/null 2>&1; then pm2 reload {{pm2_name}} --update-env || pm2 restart {{pm2_name}} --update-env; else pm2 start \"$MAIN\" --name \"{{pm2_name}}\" -i 2 --wait-ready --listen-timeout 120000; pm2 save >/dev/null 2>&1 || true; fi".into(), continue_on_error: false },
             ],
         ),
@@ -874,5 +874,476 @@ echo "$NEW_URL"
     }
 
     Ok(stdout.trim().to_string())
+}
+
+// ============================================================================
+// Vercel-Style Immutable Releases, Instant Rollback & Temp Artifact Cleanup
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppRelease {
+    pub id: String,
+    pub commit: String,
+    pub branch: String,
+    pub message: String,
+    pub artifact: String,
+    pub created_at: String,
+    pub size_mb: u64,
+    pub is_current: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReleaseOverview {
+    pub releases: Vec<AppRelease>,
+    pub stale_temp_mb: u64,
+    pub has_legacy_bak: bool,
+    pub disk_free_mb: u64,
+    pub disk_used_pct: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CleanupResult {
+    pub reclaimed_mb: u64,
+    pub disk_free_mb: u64,
+    pub message: String,
+}
+
+fn validate_safe_repo_path(path: &str) -> CommandResult<String> {
+    let clean = path.trim();
+    if clean.is_empty()
+        || !clean.starts_with('/')
+        || clean.contains("..")
+        || !clean
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_' | '.'))
+    {
+        return Err(CommandError::InvalidInput(
+            "Repository path must be an absolute path without '..' or special characters".into(),
+        ));
+    }
+    Ok(clean.to_string())
+}
+
+fn validate_safe_identifier(value: &str, field: &str) -> CommandResult<String> {
+    let clean = value.trim();
+    if clean.is_empty()
+        || clean.contains("..")
+        || !clean
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return Err(CommandError::InvalidInput(format!(
+            "Invalid {} format",
+            field
+        )));
+    }
+    Ok(clean.to_string())
+}
+
+#[tauri::command]
+pub async fn list_app_releases(
+    state: tauri::State<'_, AppState>,
+    app_handle: tauri::AppHandle,
+    server_id: String,
+    repo_path: String,
+) -> CommandResult<ReleaseOverview> {
+    use base64::Engine as _;
+    use russh::ChannelMsg;
+    use tokio::time::{timeout, Duration};
+
+    if server_id.trim().is_empty() {
+        return Err(CommandError::InvalidInput("Server ID cannot be empty".into()));
+    }
+    let clean_path = validate_safe_repo_path(&repo_path)?;
+
+    let session_arc = state
+        .session_manager
+        .get_or_connect(server_id, state.db.clone(), app_handle)
+        .await?;
+    let session = session_arc.lock().await;
+
+    let script = format!(
+        r#"
+REPO="{path}"
+STAGE_ID=$(printf '%s' "$REPO" | md5sum | cut -c1-12)
+STAGE="/tmp/scc-stage-$STAGE_ID"
+
+DISK_INFO=$(df -Pm "$REPO" 2>/dev/null || df -Pm /)
+DISK_FREE=$(printf "%s\n" "$DISK_INFO" | awk 'NR==2 {{print $4}}')
+DISK_PCT=$(printf "%s\n" "$DISK_INFO" | awk 'NR==2 {{gsub(/%/,"",$5); print $5}}')
+
+STALE_MB=0
+if [ -d "$REPO/_build_tmp" ]; then
+  S1=$(du -sm "$REPO/_build_tmp" 2>/dev/null | awk '{{print $1}}')
+  STALE_MB=$((STALE_MB + ${{S1:-0}}))
+fi
+if [ -d "$STAGE" ]; then
+  S2=$(du -sm "$STAGE" 2>/dev/null | awk '{{print $1}}')
+  STALE_MB=$((STALE_MB + ${{S2:-0}}))
+fi
+
+HAS_BAK="0"
+[ -d "$REPO/.next.bak" ] && HAS_BAK="1"
+
+printf "META\t%s\t%s\t%s\t%s\n" "${{DISK_FREE:-0}}" "${{DISK_PCT:-0}}" "$STALE_MB" "$HAS_BAK"
+
+CURRENT=""
+[ -f "$REPO/.scc_releases/CURRENT" ] && CURRENT=$(cat "$REPO/.scc_releases/CURRENT" 2>/dev/null | tr -d '\r\n')
+
+if [ -d "$REPO/.scc_releases" ]; then
+  for dir in $(ls -1dt "$REPO/.scc_releases"/2* 2>/dev/null); do
+    [ -d "$dir" ] || continue
+    ID=$(basename "$dir")
+    SIZE=$(du -sm "$dir" 2>/dev/null | awk '{{print $1}}')
+    IS_CUR="0"
+    [ "$ID" = "$CURRENT" ] && IS_CUR="1"
+    if [ -f "$dir/meta.json" ]; then
+      META_LINE=$(python3 -c '
+import sys, json
+try:
+    d = json.load(open(sys.argv[1]))
+    print("\t".join([
+        str(d.get("commit","unknown")).replace("\t"," "),
+        str(d.get("branch","main")).replace("\t"," "),
+        str(d.get("message","")).replace("\t"," ").replace("\n"," "),
+        str(d.get("artifact",".next")).replace("\t"," "),
+        str(d.get("created_at","")).replace("\t"," ")
+    ]))
+except Exception:
+    print("unknown\tmain\t\t.next\t")
+' "$dir/meta.json" 2>/dev/null || echo "unknown	main		.next	")
+    else
+      ART=".next"
+      [ -d "$dir/dist" ] && ART="dist"
+      META_LINE="unknown	main		$ART	"
+    fi
+    printf "REL\t%s\t%s\t%s\t%s\n" "$ID" "${{SIZE:-0}}" "$IS_CUR" "$META_LINE"
+  done
+fi
+"#,
+        path = clean_path
+    );
+
+    let b64 = base64::engine::general_purpose::STANDARD.encode(script.as_bytes());
+    let exec_cmd = format!("echo \"{}\" | base64 -d | bash", b64);
+
+    let mut channel = session
+        .channel_open_session()
+        .await
+        .map_err(|e| CommandError::Internal(format!("SSH channel error: {}", e)))?;
+    channel
+        .exec(true, exec_cmd)
+        .await
+        .map_err(|e| CommandError::Internal(format!("SSH exec error: {}", e)))?;
+
+    let mut stdout = String::new();
+    let mut stderr = String::new();
+    timeout(Duration::from_secs(20), async {
+        while let Some(msg) = channel.wait().await {
+            match msg {
+                ChannelMsg::Data { data } => stdout.push_str(&String::from_utf8_lossy(&data)),
+                ChannelMsg::ExtendedData { data, .. } => stderr.push_str(&String::from_utf8_lossy(&data)),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .map_err(|_| CommandError::Internal("Timed out inspecting remote releases".into()))?;
+
+    let mut overview = ReleaseOverview {
+        releases: Vec::new(),
+        stale_temp_mb: 0,
+        has_legacy_bak: false,
+        disk_free_mb: 0,
+        disk_used_pct: 0,
+    };
+
+    for line in stdout.lines() {
+        let parts: Vec<&str> = line.split('\t').collect();
+        if parts.first() == Some(&"META") && parts.len() >= 5 {
+            overview.disk_free_mb = parts[1].parse().unwrap_or(0);
+            overview.disk_used_pct = parts[2].parse().unwrap_or(0);
+            overview.stale_temp_mb = parts[3].parse().unwrap_or(0);
+            overview.has_legacy_bak = parts[4] == "1";
+        } else if parts.first() == Some(&"REL") && parts.len() >= 9 {
+            overview.releases.push(AppRelease {
+                id: parts[1].to_string(),
+                size_mb: parts[2].parse().unwrap_or(0),
+                is_current: parts[3] == "1",
+                commit: parts[4].to_string(),
+                branch: parts[5].to_string(),
+                message: parts[6].to_string(),
+                artifact: parts[7].to_string(),
+                created_at: parts[8].to_string(),
+            });
+        }
+    }
+
+    if overview.disk_free_mb == 0 && !stderr.trim().is_empty() && overview.releases.is_empty() {
+        return Err(CommandError::Internal(format!(
+            "Failed to inspect releases: {}",
+            crate::secrets::redact::redact_secrets(stderr.trim())
+        )));
+    }
+
+    Ok(overview)
+}
+
+#[tauri::command]
+pub async fn rollback_app_release(
+    state: tauri::State<'_, AppState>,
+    app_handle: tauri::AppHandle,
+    server_id: String,
+    repo_path: String,
+    pm2_name: String,
+    release_id: String,
+    application_id: Option<String>,
+) -> CommandResult<String> {
+    use base64::Engine as _;
+    use russh::ChannelMsg;
+    use tokio::time::{timeout, Duration};
+
+    let started = Instant::now();
+    let clean_server = server_id.trim().to_string();
+    if clean_server.is_empty() {
+        return Err(CommandError::InvalidInput("Server ID cannot be empty".into()));
+    }
+    let clean_path = validate_safe_repo_path(&repo_path)?;
+    let clean_pm2 = validate_safe_identifier(&pm2_name, "PM2 process name")?;
+    let clean_release = validate_safe_identifier(&release_id, "release ID")?;
+
+    let session_arc = state
+        .session_manager
+        .get_or_connect(clean_server.clone(), state.db.clone(), app_handle)
+        .await?;
+    let session = session_arc.lock().await;
+
+    let script = format!(
+        r#"
+set -e
+REPO="{path}"
+REL_DIR="$REPO/.scc_releases/{rel}"
+if [ ! -d "$REL_DIR" ]; then
+  echo "Release snapshot not found: $REL_DIR" >&2
+  exit 1
+fi
+
+cd "$REPO"
+if [ -d "$REL_DIR/.next" ]; then
+  ART=".next"
+elif [ -d "$REL_DIR/dist" ]; then
+  ART="dist"
+else
+  echo "No build artifact (.next or dist) found inside release {rel}" >&2
+  exit 1
+fi
+
+rm -rf "$ART.rollback_tmp"
+cp -al "$REL_DIR/$ART" "$ART.rollback_tmp" 2>/dev/null || cp -a "$REL_DIR/$ART" "$ART.rollback_tmp"
+rm -rf "$ART.bak"
+[ -d "$ART" ] && mv "$ART" "$ART.bak" || true
+mv "$ART.rollback_tmp" "$ART"
+printf '%s' "{rel}" > "$REPO/.scc_releases/CURRENT"
+
+if pm2 show "{pm2}" >/dev/null 2>&1; then
+  pm2 reload "{pm2}" --update-env || pm2 restart "{pm2}" --update-env
+fi
+echo "ROLLED_BACK_TO:{rel}:$ART"
+"#,
+        path = clean_path,
+        rel = clean_release,
+        pm2 = clean_pm2
+    );
+
+    let b64 = base64::engine::general_purpose::STANDARD.encode(script.as_bytes());
+    let exec_cmd = format!("echo \"{}\" | base64 -d | bash", b64);
+
+    let mut channel = session
+        .channel_open_session()
+        .await
+        .map_err(|e| CommandError::Internal(format!("SSH channel error: {}", e)))?;
+    channel
+        .exec(true, exec_cmd)
+        .await
+        .map_err(|e| CommandError::Internal(format!("SSH exec error: {}", e)))?;
+
+    let mut stdout = String::new();
+    let mut stderr = String::new();
+    let mut exit_code: Option<u32> = None;
+
+    timeout(Duration::from_secs(45), async {
+        while let Some(msg) = channel.wait().await {
+            match msg {
+                ChannelMsg::Data { data } => stdout.push_str(&String::from_utf8_lossy(&data)),
+                ChannelMsg::ExtendedData { data, .. } => stderr.push_str(&String::from_utf8_lossy(&data)),
+                ChannelMsg::ExitStatus { exit_status } => exit_code = Some(exit_status),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .map_err(|_| CommandError::Internal("Timed out rolling back release".into()))?;
+
+    let res = if exit_code.unwrap_or(1) == 0 {
+        Ok(format!(
+            "Instantly rolled back {} to release {}",
+            clean_pm2, clean_release
+        ))
+    } else {
+        Err(CommandError::Internal(format!(
+            "Rollback failed: {}",
+            crate::secrets::redact::redact_secrets(stderr.trim())
+        )))
+    };
+
+    if let Ok(conn) = state.db.lock() {
+        if res.is_ok() {
+            if let Some(ref app_id) = application_id {
+                let _ = conn.execute(
+                    "INSERT INTO deployments (id, application_id, commit_hash, status, started_at, finished_at, duration_ms, triggered_by, log_blob) VALUES (?1, ?2, ?3, 'rolled_back', datetime('now'), datetime('now'), ?4, 'rollback', ?5)",
+                    rusqlite::params![
+                        Uuid::new_v4().to_string(),
+                        app_id,
+                        clean_release,
+                        started.elapsed().as_millis() as i64,
+                        crate::secrets::redact::redact_secrets(&stdout)
+                    ]
+                );
+            }
+        }
+
+        log_activity(
+            &conn,
+            ActivityEntry {
+                server_id: Some(clean_server),
+                action: "ROLLBACK_RELEASE".into(),
+                target: Some(clean_pm2),
+                status: if res.is_ok() { "success".into() } else { "failed".into() },
+                detail: Some(match &res {
+                    Ok(msg) => msg.clone(),
+                    Err(e) => e.to_string(),
+                }),
+                duration_ms: Some(started.elapsed().as_millis() as i64),
+            },
+        );
+    }
+
+    res
+}
+
+#[tauri::command]
+pub async fn cleanup_build_artifacts(
+    state: tauri::State<'_, AppState>,
+    app_handle: tauri::AppHandle,
+    server_id: String,
+    repo_path: String,
+    keep_releases: Option<usize>,
+) -> CommandResult<CleanupResult> {
+    use base64::Engine as _;
+    use russh::ChannelMsg;
+    use tokio::time::{timeout, Duration};
+
+    let started = Instant::now();
+    let clean_server = server_id.trim().to_string();
+    if clean_server.is_empty() {
+        return Err(CommandError::InvalidInput("Server ID cannot be empty".into()));
+    }
+    let clean_path = validate_safe_repo_path(&repo_path)?;
+    let keep = keep_releases.unwrap_or(3).clamp(1, 10);
+
+    let session_arc = state
+        .session_manager
+        .get_or_connect(clean_server.clone(), state.db.clone(), app_handle)
+        .await?;
+    let session = session_arc.lock().await;
+
+    let script = format!(
+        r#"
+REPO="{path}"
+STAGE_ID=$(printf '%s' "$REPO" | md5sum | cut -c1-12)
+BEFORE=$(df -Pm "$REPO" 2>/dev/null | awk 'NR==2 {{print $4}}')
+[ -z "$BEFORE" ] && BEFORE=$(df -Pm / | awk 'NR==2 {{print $4}}')
+
+rm -rf "$REPO/_build_tmp" "/tmp/scc-stage-$STAGE_ID" /tmp/scc-stage-* "$REPO/.next.bak" 2>/dev/null || true
+if [ -d "$REPO/.scc_releases" ]; then
+  ls -1dt "$REPO/.scc_releases"/2* 2>/dev/null | tail -n +{tail_start} | xargs -r rm -rf
+fi
+
+AFTER=$(df -Pm "$REPO" 2>/dev/null | awk 'NR==2 {{print $4}}')
+[ -z "$AFTER" ] && AFTER=$(df -Pm / | awk 'NR==2 {{print $4}}')
+RECLAIMED=$((AFTER - BEFORE))
+[ "$RECLAIMED" -lt 0 ] && RECLAIMED=0
+printf "%s\t%s\n" "$RECLAIMED" "$AFTER"
+"#,
+        path = clean_path,
+        tail_start = keep + 1
+    );
+
+    let b64 = base64::engine::general_purpose::STANDARD.encode(script.as_bytes());
+    let exec_cmd = format!("echo \"{}\" | base64 -d | bash", b64);
+
+    let mut channel = session
+        .channel_open_session()
+        .await
+        .map_err(|e| CommandError::Internal(format!("SSH channel error: {}", e)))?;
+    channel
+        .exec(true, exec_cmd)
+        .await
+        .map_err(|e| CommandError::Internal(format!("SSH exec error: {}", e)))?;
+
+    let mut stdout = String::new();
+    let mut stderr = String::new();
+    let mut exit_code: Option<u32> = None;
+
+    timeout(Duration::from_secs(60), async {
+        while let Some(msg) = channel.wait().await {
+            match msg {
+                ChannelMsg::Data { data } => stdout.push_str(&String::from_utf8_lossy(&data)),
+                ChannelMsg::ExtendedData { data, .. } => stderr.push_str(&String::from_utf8_lossy(&data)),
+                ChannelMsg::ExitStatus { exit_status } => exit_code = Some(exit_status),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .map_err(|_| CommandError::Internal("Timed out cleaning build artifacts".into()))?;
+
+    let res = if exit_code.unwrap_or(1) == 0 {
+        let parts: Vec<&str> = stdout.trim().split('\t').collect();
+        let reclaimed_mb = parts.first().and_then(|s| s.parse().ok()).unwrap_or(0);
+        let disk_free_mb = parts.get(1).and_then(|s| s.parse().ok()).unwrap_or(0);
+        Ok(CleanupResult {
+            reclaimed_mb,
+            disk_free_mb,
+            message: format!(
+                "Purged temp staging & old releases (kept last {}). Reclaimed {} MB ({} MB free).",
+                keep, reclaimed_mb, disk_free_mb
+            ),
+        })
+    } else {
+        Err(CommandError::Internal(format!(
+            "Cleanup failed: {}",
+            crate::secrets::redact::redact_secrets(stderr.trim())
+        )))
+    };
+
+    if let Ok(conn) = state.db.lock() {
+        log_activity(
+            &conn,
+            ActivityEntry {
+                server_id: Some(clean_server),
+                action: "CLEANUP_BUILD_ARTIFACTS".into(),
+                target: Some(clean_path),
+                status: if res.is_ok() { "success".into() } else { "failed".into() },
+                detail: Some(match &res {
+                    Ok(r) => r.message.clone(),
+                    Err(e) => e.to_string(),
+                }),
+                duration_ms: Some(started.elapsed().as_millis() as i64),
+            },
+        );
+    }
+
+    res
 }
 

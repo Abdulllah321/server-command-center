@@ -1776,3 +1776,285 @@ export const saveServerSudoPassword = async (
 
 
 
+
+// ==========================================
+// Immutable Releases, Instant Rollback & Temp Cleanup
+// ==========================================
+
+export interface AppRelease {
+  id: string;
+  commit: string;
+  branch: string;
+  message: string;
+  artifact: string;
+  created_at: string;
+  size_mb: number;
+  is_current: boolean;
+}
+
+export interface ReleaseOverview {
+  releases: AppRelease[];
+  stale_temp_mb: number;
+  has_legacy_bak: boolean;
+  disk_free_mb: number;
+  disk_used_pct: number;
+}
+
+export interface CleanupResult {
+  reclaimed_mb: number;
+  disk_free_mb: number;
+  message: string;
+}
+
+export const listAppReleases = async (
+  serverId: string,
+  repoPath: string
+): Promise<ReleaseOverview> => {
+  return await invoke('list_app_releases', { serverId, repoPath });
+};
+
+export const rollbackAppRelease = async (
+  serverId: string,
+  repoPath: string,
+  pm2Name: string,
+  releaseId: string,
+  applicationId?: string
+): Promise<string> => {
+  return await invoke('rollback_app_release', {
+    serverId,
+    repoPath,
+    pm2Name,
+    releaseId,
+    applicationId: applicationId || null,
+  });
+};
+
+export const cleanupBuildArtifacts = async (
+  serverId: string,
+  repoPath: string,
+  keepReleases?: number
+): Promise<CleanupResult> => {
+  return await invoke('cleanup_build_artifacts', {
+    serverId,
+    repoPath,
+    keepReleases: keepReleases ?? 3,
+  });
+};
+
+// ==========================================
+// Instant Mail Server (Postfix + Dovecot + OpenDKIM)
+// ==========================================
+
+export interface MailboxInfo {
+  email: string;
+  domain: string;
+  username: string;
+  size_mb: number;
+}
+
+export interface MailDnsRecord {
+  record_type: string;
+  host: string;
+  value: string;
+  priority: number | null;
+  note: string;
+}
+
+export interface MailServerStatus {
+  installed: boolean;
+  postfix_status: string;
+  dovecot_status: string;
+  opendkim_status: string;
+  domain: string;
+  mail_hostname: string;
+  server_ip: string;
+  has_tls_cert: boolean;
+  tls_cert_path: string;
+  queue_count: number;
+  dkim_selector: string;
+  dkim_public_record: string;
+  domains: string[];
+  relay_host: string;
+  webmail_url: string;
+  fail2ban_mail_active: boolean;
+  mailboxes: MailboxInfo[];
+  dns_records: MailDnsRecord[];
+}
+
+export interface InstallMailServerOptions {
+  domain: string;
+  mail_hostname: string;
+  admin_email: string;
+  admin_password: string;
+  open_firewall: boolean;
+  issue_ssl: boolean;
+}
+
+export interface MailInstallResult {
+  success: boolean;
+  message: string;
+  log: string;
+  status: MailServerStatus;
+}
+
+export const getMailServerStatus = async (serverId: string): Promise<MailServerStatus> => {
+  return await invoke('get_mail_server_status', { serverId });
+};
+
+export const installMailServer = async (
+  serverId: string,
+  opts: InstallMailServerOptions
+): Promise<MailInstallResult> => {
+  return await invoke('install_mail_server', { serverId, opts });
+};
+
+export const createMailbox = async (
+  serverId: string,
+  email: string,
+  password: string
+): Promise<string> => {
+  return await invoke('create_mailbox', { serverId, opts: { email, password } });
+};
+
+export const deleteMailbox = async (
+  serverId: string,
+  email: string,
+  purgeData = false
+): Promise<string> => {
+  return await invoke('delete_mailbox', { serverId, email, purgeData });
+};
+
+export const sendTestEmail = async (
+  serverId: string,
+  fromEmail: string,
+  toEmail: string,
+  subject?: string,
+  body?: string
+): Promise<string> => {
+  return await invoke('send_test_email', {
+    serverId,
+    fromEmail,
+    toEmail,
+    subject: subject || null,
+    body: body || null,
+  });
+};
+
+export const toggleMailServices = async (
+  serverId: string,
+  action: 'start' | 'stop' | 'restart'
+): Promise<string> => {
+  return await invoke('toggle_mail_services', { serverId, action });
+};
+
+export interface CloudflareMailDnsSyncResult {
+  created: number;
+  updated: number;
+  details: string[];
+}
+
+export interface DeliverabilityCheck {
+  id: string;
+  label: string;
+  status: 'pass' | 'warn' | 'fail';
+  found: string;
+  recommendation: string;
+}
+
+export interface DeliverabilityReport {
+  score: number;
+  port_25_open: boolean;
+  checks: DeliverabilityCheck[];
+}
+
+export interface MailAlias {
+  source: string;
+  destination: string;
+  is_catchall: boolean;
+}
+
+export interface MailLogsAndQueue {
+  queue_output: string;
+  mail_log: string;
+}
+
+export const syncMailDnsToCloudflare = async (
+  serverId: string,
+  accountId: string,
+  zoneId: string
+): Promise<CloudflareMailDnsSyncResult> => {
+  return await invoke('sync_mail_dns_to_cloudflare', { serverId, accountId, zoneId });
+};
+
+export const verifyMailDeliverability = async (
+  serverId: string
+): Promise<DeliverabilityReport> => {
+  return await invoke('verify_mail_deliverability', { serverId });
+};
+
+export const listMailAliases = async (serverId: string): Promise<MailAlias[]> => {
+  return await invoke('list_mail_aliases', { serverId });
+};
+
+export const upsertMailAlias = async (
+  serverId: string,
+  source: string,
+  destination: string
+): Promise<string> => {
+  return await invoke('upsert_mail_alias', { serverId, source, destination });
+};
+
+export const deleteMailAlias = async (
+  serverId: string,
+  source: string
+): Promise<string> => {
+  return await invoke('delete_mail_alias', { serverId, source });
+};
+
+export const getMailLogsAndQueue = async (serverId: string): Promise<MailLogsAndQueue> => {
+  return await invoke('get_mail_logs_and_queue', { serverId });
+};
+
+export const flushMailQueue = async (serverId: string): Promise<string> => {
+  return await invoke('flush_mail_queue', { serverId });
+};
+
+export interface ConfigureSmtpRelayOptions {
+  enabled: boolean;
+  host: string;
+  port: number;
+  username: string;
+  password: string;
+}
+
+export interface AddMailDomainResult {
+  domain: string;
+  dkim_public_record: string;
+  dns_records: MailDnsRecord[];
+}
+
+export const installWebmail = async (
+  serverId: string,
+  webmailDomain: string,
+  issueSsl = true
+): Promise<string> => {
+  return await invoke('install_webmail', { serverId, webmailDomain, issueSsl });
+};
+
+export const configureSmtpRelay = async (
+  serverId: string,
+  opts: ConfigureSmtpRelayOptions
+): Promise<string> => {
+  return await invoke('configure_smtp_relay', { serverId, opts });
+};
+
+export const addMailDomain = async (
+  serverId: string,
+  newDomain: string
+): Promise<AddMailDomainResult> => {
+  return await invoke('add_mail_domain', { serverId, newDomain });
+};
+
+export const enableMailFail2ban = async (serverId: string): Promise<string> => {
+  return await invoke('enable_mail_fail2ban', { serverId });
+};

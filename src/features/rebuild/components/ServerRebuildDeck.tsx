@@ -24,6 +24,10 @@ import {
   Search,
   Sparkles,
   KeyRound,
+  History,
+  HardDrive,
+  GitBranch,
+  Check,
 } from 'lucide-react';
 import { useContextMenu } from '@/components/shared/ContextMenu';
 import { Button } from '@/components/ui/button';
@@ -55,7 +59,11 @@ import {
   scanRemoteProjects,
   configureServerGithubPat,
   generateServerGithubSshKey,
-  convertRepoRemoteToSsh
+  convertRepoRemoteToSsh,
+  listAppReleases,
+  rollbackAppRelease,
+  cleanupBuildArtifacts,
+  type ReleaseOverview
 } from '@/lib/tauri-client';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { toast } from 'sonner';
@@ -124,6 +132,157 @@ export const ServerRebuildDeck = ({ serverId }: ServerRebuildDeckProps) => {
   const [generatingGitKey, setGeneratingGitKey] = useState(false);
   const [gitAuthRepoPath, setGitAuthRepoPath] = useState('');
   const [convertingRemote, setConvertingRemote] = useState(false);
+
+  // Releases, Instant Rollback & GitHub Push Auto-Deploy Modal State
+  const [releasesModalTarget, setReleasesModalTarget] = useState<{
+    id?: string;
+    name: string;
+    repo_path: string;
+    pm2_name: string;
+    branch: string;
+  } | null>(null);
+  const [releaseOverview, setReleaseOverview] = useState<ReleaseOverview | null>(null);
+  const [loadingReleases, setLoadingReleases] = useState(false);
+  const [rollingBackId, setRollingBackId] = useState<string | null>(null);
+  const [cleaningUp, setCleaningUp] = useState(false);
+  const [releasesTab, setReleasesTab] = useState<'releases' | 'autodeploy'>('releases');
+  const [copiedWorkflow, setCopiedWorkflow] = useState(false);
+
+  const openReleasesModal = async (target: {
+    id?: string;
+    name: string;
+    repo_path: string;
+    pm2_name: string;
+    branch: string;
+  }) => {
+    setReleasesModalTarget(target);
+    setReleasesTab('releases');
+    setReleaseOverview(null);
+    setLoadingReleases(true);
+    try {
+      const overview = await listAppReleases(serverId, target.repo_path);
+      setReleaseOverview(overview);
+    } catch (err: any) {
+      toast.error('Failed to inspect releases', { description: err?.message || String(err) });
+    } finally {
+      setLoadingReleases(false);
+    }
+  };
+
+  const handleInstantRollback = async (releaseId: string) => {
+    if (!releasesModalTarget) return;
+    setRollingBackId(releaseId);
+    try {
+      const msg = await rollbackAppRelease(
+        serverId,
+        releasesModalTarget.repo_path,
+        releasesModalTarget.pm2_name,
+        releaseId,
+        releasesModalTarget.id
+      );
+      toast.success(msg);
+      const refreshed = await listAppReleases(serverId, releasesModalTarget.repo_path);
+      setReleaseOverview(refreshed);
+    } catch (err: any) {
+      toast.error('Rollback failed', { description: err?.message || String(err) });
+    } finally {
+      setRollingBackId(null);
+    }
+  };
+
+  const handleCleanupArtifacts = async () => {
+    if (!releasesModalTarget) return;
+    setCleaningUp(true);
+    try {
+      const res = await cleanupBuildArtifacts(serverId, releasesModalTarget.repo_path, 3);
+      toast.success(res.message);
+      const refreshed = await listAppReleases(serverId, releasesModalTarget.repo_path);
+      setReleaseOverview(refreshed);
+    } catch (err: any) {
+      toast.error('Cleanup failed', { description: err?.message || String(err) });
+    } finally {
+      setCleaningUp(false);
+    }
+  };
+
+  const buildGithubAutoDeployYaml = (target: {
+    name: string;
+    repo_path: string;
+    pm2_name: string;
+    branch: string;
+  }) => {
+    return `name: Auto-Deploy ${target.name} (Zero-Downtime)
+
+on:
+  push:
+    branches: ["${target.branch || 'main'}"]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-${target.pm2_name}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Zero-Downtime Build & Release Swap via SSH
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: \${{ secrets.VPS_HOST }}
+          username: \${{ secrets.VPS_USER }}
+          key: \${{ secrets.VPS_SSH_KEY }}
+          port: \${{ secrets.VPS_PORT || 22 }}
+          script_stop: true
+          script: |
+            set -euo pipefail
+            REPO="${target.repo_path}"
+            PM2_NAME="${target.pm2_name}"
+            STAGE="/tmp/scc-stage-$(printf '%s' "$REPO" | md5sum | cut -c1-12)"
+            trap 'rm -rf "$STAGE" "$REPO/_build_tmp"' EXIT
+
+            cd "$REPO"
+            git fetch origin -q
+            git pull origin "${target.branch || 'main'}" -q
+
+            FREE_MB=$(df -Pm "$REPO" | awk 'NR==2 {print $4}')
+            if [ "$FREE_MB" -lt 1500 ]; then
+              echo "Aborting: only \${FREE_MB}MB free on disk" >&2
+              exit 1
+            fi
+
+            rm -rf "$STAGE" _build_tmp
+            mkdir -p "$STAGE"
+            rsync -a --exclude='_build_tmp' --exclude='.scc_releases' --exclude='node_modules' --exclude='.next' --exclude='.next.bak' --exclude='dist' --exclude='.git' ./ "$STAGE/"
+
+            export NODE_OPTIONS="--max-old-space-size=3072"
+            cd "$STAGE"
+            (bun install --silent || npm install --silent)
+            (bun run build || npm run build)
+
+            cd "$REPO"
+            REL_ID="$(date -u +%Y%m%dT%H%M%SZ)_$(git rev-parse --short HEAD)"
+            MSG="$(git log -1 --pretty=%s | tr '"\\n\\r' ' ' | cut -c1-120)"
+            ART=".next"; [ ! -d "$STAGE/.next" ] && [ -d "$STAGE/dist" ] && ART="dist"
+
+            mkdir -p ".scc_releases/$REL_ID"
+            cp -al "$STAGE/$ART" ".scc_releases/$REL_ID/$ART" 2>/dev/null || cp -a "$STAGE/$ART" ".scc_releases/$REL_ID/$ART"
+            printf '{"id":"%s","commit":"%s","branch":"%s","message":"%s","artifact":"%s","created_at":"%s"}\\n' "$REL_ID" "$(git rev-parse --short HEAD)" "${target.branch || 'main'}" "$MSG" "$ART" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > ".scc_releases/$REL_ID/meta.json"
+
+            rm -rf "$ART.bak"
+            [ -d "$ART" ] && mv "$ART" "$ART.bak" || true
+            mv "$STAGE/$ART" "$ART"
+            printf '%s' "$REL_ID" > .scc_releases/CURRENT
+            ls -1dt .scc_releases/2* 2>/dev/null | tail -n +4 | xargs -r rm -rf
+
+            if ! pm2 reload "$PM2_NAME" --update-env; then
+              echo "PM2 reload failed — auto-rolling back..."
+              rm -rf "$ART" && mv "$ART.bak" "$ART"
+              pm2 reload "$PM2_NAME" --update-env || pm2 restart "$PM2_NAME" --update-env
+              exit 1
+            fi
+`;
+  };
 
   useEffect(() => {
     loadData();
@@ -798,6 +957,21 @@ export const ServerRebuildDeck = ({ serverId }: ServerRebuildDeckProps) => {
             <Button
               size="default"
               variant="outline"
+              title="Releases, Instant Rollback & GitHub Auto-Deploy"
+              className="border-border text-xs px-3"
+              onClick={() => openReleasesModal({
+                id: frontendApp?.id,
+                name: frontendApp?.name || 'Frontend App',
+                repo_path: frontendApp?.repo_path || '/var/www/frontend',
+                pm2_name: frontendApp?.pm2_name || 'frontend',
+                branch: frontendApp?.branch || 'main',
+              })}
+            >
+              <History className="h-4 w-4" />
+            </Button>
+            <Button
+              size="default"
+              variant="outline"
               title="Schedule frontend rebuild for tonight"
               className="border-border text-xs px-3"
               onClick={() => {
@@ -910,6 +1084,21 @@ export const ServerRebuildDeck = ({ serverId }: ServerRebuildDeckProps) => {
             >
               <Rocket className="h-4 w-4" />
               Rebuild Backend Now
+            </Button>
+            <Button
+              size="default"
+              variant="outline"
+              title="Releases, Instant Rollback & GitHub Auto-Deploy"
+              className="border-border text-xs px-3"
+              onClick={() => openReleasesModal({
+                id: backendApp?.id,
+                name: backendApp?.name || 'Backend App',
+                repo_path: backendApp?.repo_path || '/var/www/backend',
+                pm2_name: backendApp?.pm2_name || 'backend',
+                branch: backendApp?.branch || 'main',
+              })}
+            >
+              <History className="h-4 w-4" />
             </Button>
             <Button
               size="default"
@@ -1044,6 +1233,21 @@ export const ServerRebuildDeck = ({ serverId }: ServerRebuildDeckProps) => {
                       >
                         <Rocket className="h-4 w-4" />
                         Rebuild {app.name}
+                      </Button>
+                      <Button
+                        size="default"
+                        variant="outline"
+                        title="Releases, Instant Rollback & GitHub Auto-Deploy"
+                        className="border-border text-xs px-3"
+                        onClick={() => openReleasesModal({
+                          id: app.id,
+                          name: app.name,
+                          repo_path: app.repo_path || '/var/www',
+                          pm2_name: app.pm2_name || app.name,
+                          branch: app.branch || 'main',
+                        })}
+                      >
+                        <History className="h-4 w-4" />
                       </Button>
                     </div>
                   </div>
@@ -1781,6 +1985,170 @@ export const ServerRebuildDeck = ({ serverId }: ServerRebuildDeckProps) => {
 
           <DialogFooter>
             <Button variant="outline" size="sm" onClick={() => setGitAuthModalOpen(false)}>
+              Close
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Vercel-Style Releases, Instant Rollback & GitHub Push Auto-Deploy Modal */}
+      <Dialog open={!!releasesModalTarget} onOpenChange={(open) => !open && setReleasesModalTarget(null)}>
+        <DialogContent className="max-w-2xl bg-card border-border text-foreground max-h-[85vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-base">
+              <History className="h-4 w-4 text-emerald-400" />
+              Releases &amp; Auto-Deploy — {releasesModalTarget?.name}
+            </DialogTitle>
+            <DialogDescription className="text-xs text-muted-foreground font-mono">
+              {releasesModalTarget?.repo_path} • PM2: {releasesModalTarget?.pm2_name}
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="flex items-center gap-2 border-b border-border pb-2">
+            <Button
+              size="sm"
+              variant={releasesTab === 'releases' ? 'default' : 'ghost'}
+              className="h-7 text-xs gap-1.5"
+              onClick={() => setReleasesTab('releases')}
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              Immutable Releases &amp; Rollback
+            </Button>
+            <Button
+              size="sm"
+              variant={releasesTab === 'autodeploy' ? 'default' : 'ghost'}
+              className="h-7 text-xs gap-1.5"
+              onClick={() => setReleasesTab('autodeploy')}
+            >
+              <GitBranch className="h-3.5 w-3.5" />
+              GitHub Push Auto-Deploy
+            </Button>
+          </div>
+
+          {releasesTab === 'releases' && (
+            <div className="space-y-4">
+              {releaseOverview && (
+                <div className={cn(
+                  "p-3 rounded-xl border flex items-center justify-between gap-3",
+                  releaseOverview.stale_temp_mb > 100 || releaseOverview.disk_used_pct >= 85
+                    ? "bg-rose-500/10 border-rose-500/30 text-rose-300"
+                    : "bg-muted/40 border-border text-muted-foreground"
+                )}>
+                  <div className="flex items-center gap-2.5 text-xs">
+                    <HardDrive className="h-4 w-4 shrink-0" />
+                    <div>
+                      <div className="font-medium text-foreground">
+                        Disk Free: {(releaseOverview.disk_free_mb / 1024).toFixed(1)} GB ({releaseOverview.disk_used_pct}% used)
+                      </div>
+                      <div className="text-[11px]">
+                        {releaseOverview.stale_temp_mb > 0
+                          ? `Stale staging temp detected: ${releaseOverview.stale_temp_mb} MB (_build_tmp / /tmp/scc-stage-*)`
+                          : 'No leftover temp staging files. External /tmp staging + auto-cleanup active.'}
+                      </div>
+                    </div>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={cleaningUp}
+                    onClick={handleCleanupArtifacts}
+                    className="h-7 text-xs shrink-0 gap-1.5 border-border"
+                  >
+                    {cleaningUp ? <Loader2 className="h-3 w-3 animate-spin" /> : <Trash2 className="h-3 w-3" />}
+                    Purge Temp &amp; Old
+                  </Button>
+                </div>
+              )}
+
+              {loadingReleases ? (
+                <div className="py-10 flex items-center justify-center gap-2 text-xs text-muted-foreground">
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Inspecting remote release snapshots...
+                </div>
+              ) : !releaseOverview || releaseOverview.releases.length === 0 ? (
+                <div className="py-8 px-4 rounded-xl border border-dashed border-border text-center space-y-1.5">
+                  <p className="text-xs font-medium text-foreground">No immutable release snapshots yet</p>
+                  <p className="text-[11px] text-muted-foreground">
+                    Run a Zero-Downtime rebuild to automatically snapshot each build into <span className="font-mono">.scc_releases/</span> (last 3 kept, auto-pruned) for 1-click instant rollback.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {releaseOverview.releases.map((rel) => (
+                    <div
+                      key={rel.id}
+                      className={cn(
+                        "p-3 rounded-xl border flex items-center justify-between gap-3",
+                        rel.is_current
+                          ? "bg-emerald-500/5 border-emerald-500/30"
+                          : "bg-muted/30 border-border"
+                      )}
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-mono text-xs font-semibold text-foreground">{rel.commit}</span>
+                          <Badge variant="outline" className="text-[10px] font-mono px-1.5 py-0">{rel.branch}</Badge>
+                          <Badge variant="outline" className="text-[10px] font-mono px-1.5 py-0">{rel.artifact} • {rel.size_mb} MB</Badge>
+                          {rel.is_current && (
+                            <Badge className="text-[10px] bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 px-1.5 py-0">LIVE</Badge>
+                          )}
+                        </div>
+                        <p className="text-xs text-muted-foreground truncate">{rel.message || rel.id}</p>
+                        <p className="text-[10px] font-mono text-muted-foreground">{rel.created_at || rel.id}</p>
+                      </div>
+
+                      <Button
+                        size="sm"
+                        variant={rel.is_current ? 'outline' : 'default'}
+                        disabled={rel.is_current || rollingBackId !== null}
+                        onClick={() => handleInstantRollback(rel.id)}
+                        className="h-7 text-xs shrink-0 gap-1.5"
+                      >
+                        {rollingBackId === rel.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <RotateCcw className="h-3 w-3" />}
+                        {rel.is_current ? 'Active' : 'Instant Rollback'}
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {releasesTab === 'autodeploy' && releasesModalTarget && (
+            <div className="space-y-3">
+              <div className="p-3 rounded-xl bg-muted/40 border border-border text-xs space-y-1.5">
+                <p className="font-medium text-foreground">Vercel-style GitHub Push Auto-Deploy (Zero exposed webhook ports)</p>
+                <p className="text-muted-foreground text-[11px]">
+                  Save as <span className="font-mono text-foreground">.github/workflows/scc-deploy.yml</span> and add Secrets{' '}
+                  <span className="font-mono text-foreground">VPS_HOST</span>,{' '}
+                  <span className="font-mono text-foreground">VPS_USER</span>, and{' '}
+                  <span className="font-mono text-foreground">VPS_SSH_KEY</span>.
+                </p>
+              </div>
+              <div className="relative">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="absolute top-2 right-2 h-7 text-xs gap-1.5 bg-background/90"
+                  onClick={() => {
+                    navigator.clipboard.writeText(buildGithubAutoDeployYaml(releasesModalTarget));
+                    setCopiedWorkflow(true);
+                    toast.success('Copied GitHub Actions workflow YAML');
+                    setTimeout(() => setCopiedWorkflow(false), 2000);
+                  }}
+                >
+                  {copiedWorkflow ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                  {copiedWorkflow ? 'Copied' : 'Copy YAML'}
+                </Button>
+                <pre className="p-3 rounded-xl bg-black/70 border border-border text-[11px] font-mono text-emerald-300 overflow-x-auto max-h-80">
+                  {buildGithubAutoDeployYaml(releasesModalTarget)}
+                </pre>
+              </div>
+            </div>
+          )}
+
+          <DialogFooter>
+            <Button variant="outline" size="sm" onClick={() => setReleasesModalTarget(null)}>
               Close
             </Button>
           </DialogFooter>

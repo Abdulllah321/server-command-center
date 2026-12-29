@@ -32,7 +32,8 @@ import {
   CalendarClock,
   Wrench,
   ChevronLeft,
-  ChevronRight
+  ChevronRight,
+  Mail
 } from 'lucide-react';
 import { cn } from 'cn';
 import { QuickActionsGrid } from '@/features/quick-actions/components/QuickActionsGrid';
@@ -52,6 +53,7 @@ import { ServerRebuildDeck } from '@/features/rebuild/components/ServerRebuildDe
 import { EnvManager } from '@/features/env/components/EnvManager';
 import { DatabaseManager } from '@/features/databases/components/DatabaseManager';
 import { CronManager } from '@/features/cron/components/CronManager';
+import { MailServerManager } from '@/features/mail/components/MailServerManager';
 import { HistoricalMetricsCharts } from '@/features/health/components/HistoricalMetricsCharts';
 import { ProcessConsumersTable } from '@/features/health/components/ProcessConsumersTable';
 import { SslExpiryWatchdogAlert } from '@/features/nginx/components/SslExpiryWatchdogAlert';
@@ -266,6 +268,13 @@ export const ServerDetail: React.FC<ServerDetailProps> = ({
       icon: Globe, 
       accentColor: 'text-cyan-400', 
       accentBg: 'bg-cyan-400' 
+    },
+    { 
+      id: 'mail', 
+      label: 'Mail Server', 
+      icon: Mail, 
+      accentColor: 'text-sky-400', 
+      accentBg: 'bg-sky-400' 
     },
     { 
       id: 'tunnels', 
@@ -661,6 +670,11 @@ export const ServerDetail: React.FC<ServerDetailProps> = ({
         {/* Tab 6: Nginx Proxy */}
         <TabsContent value="nginx" className="flex-1 mt-6 overflow-y-auto pr-2">
           <NginxManager serverId={id} />
+        </TabsContent>
+
+        {/* Tab 6.5: Instant Mail Server */}
+        <TabsContent value="mail" className="flex-1 mt-6 overflow-y-auto pr-2">
+          <MailServerManager serverId={id!} />
         </TabsContent>
 
         {/* Tab 7: Port Tunnels */}

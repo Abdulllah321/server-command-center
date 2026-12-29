@@ -4,7 +4,7 @@
  * Powered by Falah Tech (falah-tech.com)
  */
 
-export const APP_VERSION = '1.6.5';
+export const APP_VERSION = '1.9.0';
 export const GITHUB_REPO = 'Abdulllah321/server-command-center';
 
 export interface DocumentedRelease {
@@ -16,6 +16,50 @@ export interface DocumentedRelease {
 }
 
 export const DOCUMENTED_CHANGELOGS: Record<string, DocumentedRelease> = {
+  'v1.9.0': {
+    summary: 'Agency Mail Completion Pack: 1-Click SnappyMail Webmail (webmail.domain.com + HTTPS), SMTP Relay Fallback for Port 25 Bypass (Resend/Brevo/AWS SES/Mailgun/Postmark), Multi-Domain Mail Hosting with Per-Domain 2048-bit OpenDKIM, and Fail2ban Mail Brute-Force Shield.',
+    highlights: [
+      '1-Click SnappyMail Webmail: Auto-installs lightweight SnappyMail via Nginx + PHP-FPM + Let\'s Encrypt SSL at `https://webmail.<domain>` so clients can log in from any browser.',
+      'SMTP Relay Fallback (Port 25 Bypass): One-click presets for Resend, Brevo, AWS SES, Mailgun, and Postmark configure Postfix `relayhost` + SASL over port 587 with encrypted credentials—solving VPS providers that block outbound port 25.',
+      'Multi-Domain Mail & Per-Domain DKIM: Add unlimited client domains on one VPS, each with its own isolated 2048-bit OpenDKIM key and DNS blueprint.',
+      'Fail2ban Mail Brute-Force Shield: 1-click enables hardened `postfix`, `postfix-sasl`, and `dovecot` Fail2ban jails (5 retries -> 1h ban).'
+    ],
+    features: [
+      'Added `install_webmail`, `configure_smtp_relay`, `add_mail_domain`, and `enable_mail_fail2ban` Tauri backend commands.',
+      'Extended `get_mail_server_status` to detect hosted mail domains, active SMTP relay host, installed SnappyMail URL, and Fail2ban mail shield status.',
+      'Added the `Webmail, Relay & Domains` sub-tab in `MailServerManager`.'
+    ]
+  },
+  'v1.8.0': {
+    summary: 'Agency Mail & Full DNS Automation Suite: 1-Click Cloudflare Mail DNS Auto-Sync (A, MX, SPF, DKIM, DMARC), Live Inbox Deliverability & Port 25 Audit (0–100 Score), Email Aliases & Catch-All Forwarding, and Live Mail Queue & Delivery Logs.',
+    highlights: [
+      '1-Click Cloudflare Mail DNS Auto-Sync: Select your connected Cloudflare Account & Zone in `Mail Server -> DNS Auto-Sync & Deliverability` and push all 5 required records (`A` DNS-Only grey-cloud, `MX` Priority 10, `SPF`, 2048-bit `DKIM`, and `DMARC`) cleanly without duplicates.',
+      'Live Deliverability & Inbox Readiness Audit: Runs real-time `dig`/DNS propagation checks for `A`, `MX`, `SPF`, `DKIM`, `DMARC`, `PTR` (Reverse DNS), Let\'s Encrypt TLS, and outbound Port 25 reachability—scoring inbox readiness 0–100% with actionable fixes.',
+      'Email Aliases & Catch-All Forwarding: Route `sales@domain.com`, `support@domain.com`, or catch-all `@domain.com` to `info@domain.com` or any external inbox via Postfix `virtual_alias_maps`.',
+      'Live Mail Queue & Delivery Logs: Inspect `postqueue -p` and `/var/log/mail.log` directly in-app and flush stuck mail queues in 1 click.'
+    ],
+    features: [
+      'Added `sync_mail_dns_to_cloudflare`, `verify_mail_deliverability`, `list_mail_aliases`, `upsert_mail_alias`, `delete_mail_alias`, `get_mail_logs_and_queue`, and `flush_mail_queue` Tauri commands.',
+      'Reorganized `MailServerManager` into 3 agency workflows: `Mailboxes, Aliases & SMTP`, `DNS Auto-Sync & Deliverability`, and `Queue & Delivery Logs`.'
+    ]
+  },
+  'v1.7.0': {
+    summary: '1-Click Instant Mail Server (Postfix + Dovecot + OpenDKIM), Vercel-Style Immutable Releases & Instant Rollback, GitHub Push Auto-Deploy & 40GB Staging Temp Disk-Bomb Fix.',
+    highlights: [
+      '1-Click Instant Mail Server Tab: Zero-Docker native Postfix (SMTP 25/465/587) + Dovecot (IMAP 993 + SHA512-CRYPT virtual mailboxes) + OpenDKIM (2048-bit) + Let\'s Encrypt TLS setup, live service & queue monitor, mailbox manager, SMTP/IMAP `.env` snippet, Test Email sender, and copyable DNS Blueprint (A, MX, SPF, DKIM, DMARC, PTR).',
+      'Vercel-Style Immutable Releases & Instant Rollback: Zero-downtime Next.js and NestJS builds now snapshot releases into `.scc_releases/` (auto-pruned to keep last 3) with 1-click Instant Rollback and a ready-to-copy GitHub Actions Auto-Deploy workflow.',
+      'Critical Staging Temp Disk-Bomb Fix: Moved zero-downtime staging outside the repo into `/tmp/scc-stage-<hash>` with strict rsync excludes (`_build_tmp`, `.scc_releases`, `.git`, `.next.bak`), guaranteed post-failure/abort cleanup, 1500 MB / <95% disk pre-flight guard, and 1-click `Purge Temp & Old` disk recovery.'
+    ],
+    features: [
+      'New `Mail Server` tab in Server Cockpit with `get_mail_server_status`, `install_mail_server`, `create_mailbox`, `delete_mailbox`, `send_test_email`, and `toggle_mail_services` commands.',
+      'New `list_app_releases`, `rollback_app_release`, and `cleanup_build_artifacts` commands wired into the CI/CD Rebuild Deck.',
+      'GitHub Push Auto-Deploy workflow generator (`.github/workflows/scc-deploy.yml`) with external staging, `trap` cleanup, 3-release retention, and auto-rollback on PM2 reload failure.'
+    ],
+    fixes: [
+      'Fixed recursive `_build_tmp` self-copy in Next.js zero-downtime staging that could fill server disks (40GB+) on repeated or failed builds.',
+      'Added guaranteed SSH cleanup of `/tmp/scc-stage-*` and `_build_tmp` whenever a pipeline fails or is aborted.'
+    ]
+  },
   'v1.6.5': {
     summary: 'Cron Backup Log Viewer & Instant Failure Diagnostics: Inspect the exact remote execution log (/var/scripts/scc_backup_<id>.log) and status file for any scheduled DB cron job directly in Backups -> Server Cron Schedules, with 1-click Run Now & Refresh.',
     highlights: [
