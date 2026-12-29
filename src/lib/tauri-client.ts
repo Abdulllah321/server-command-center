@@ -2168,3 +2168,75 @@ export const syncWithGithubGist = async (
     includeSecrets,
   });
 };
+
+// ==========================================
+// Apache2 VirtualHost & Module Manager
+// ==========================================
+
+export interface ApacheSite {
+  name: string;
+  path: string;
+  is_enabled: boolean;
+  server_names: string[];
+  document_root: string;
+  proxy_pass: string;
+  has_ssl: boolean;
+}
+
+export interface ApacheOverview {
+  installed: boolean;
+  service_status: string;
+  version: string;
+  sites: ApacheSite[];
+  enabled_modules: string[];
+}
+
+export const getApacheStatusAndSites = async (serverId: string): Promise<ApacheOverview> => {
+  return await invoke('get_apache_status_and_sites', { serverId });
+};
+
+export const getApacheConfig = async (serverId: string, siteName: string): Promise<string> => {
+  return await invoke('get_apache_config', { serverId, siteName });
+};
+
+export const saveApacheConfig = async (
+  serverId: string,
+  siteName: string,
+  content: string,
+  enableAfterSave = true
+): Promise<string> => {
+  return await invoke('save_apache_config', {
+    serverId,
+    siteName,
+    content,
+    enableAfterSave,
+  });
+};
+
+export const toggleApacheSite = async (
+  serverId: string,
+  siteName: string,
+  enable: boolean
+): Promise<string> => {
+  return await invoke('toggle_apache_site', { serverId, siteName, enable });
+};
+
+export const testApacheConfig = async (serverId: string): Promise<string> => {
+  return await invoke('test_apache_config', { serverId });
+};
+
+export const reloadApache = async (serverId: string): Promise<string> => {
+  return await invoke('reload_apache', { serverId });
+};
+
+export const toggleApacheModule = async (
+  serverId: string,
+  moduleName: string,
+  enable: boolean
+): Promise<string> => {
+  return await invoke('toggle_apache_module', { serverId, moduleName, enable });
+};
+
+export const issueApacheSsl = async (serverId: string, domain: string): Promise<string> => {
+  return await invoke('issue_apache_ssl', { serverId, domain });
+};

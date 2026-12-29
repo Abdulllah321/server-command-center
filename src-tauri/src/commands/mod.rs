@@ -32,5 +32,6 @@ pub mod provision;
 pub mod mail;
 pub mod disk_guard;
 pub mod sync;
+pub mod apache;
 
 

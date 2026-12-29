@@ -28,13 +28,14 @@ import { toast } from 'sonner';
 
 import { SslCockpit } from './SslCockpit';
 import { CloudflareManager } from './CloudflareManager';
+import { ApacheManager } from './ApacheManager';
 
 interface NginxManagerProps {
   serverId: string;
 }
 
 export const NginxManager: React.FC<NginxManagerProps> = ({ serverId }) => {
-  const [activeTab, setActiveTab] = useState<'sites' | 'ssl' | 'cloudflare'>('sites');
+  const [activeTab, setActiveTab] = useState<'sites' | 'apache' | 'ssl' | 'cloudflare'>('sites');
   const [sites, setSites] = useState<NginxSite[]>([]);
   const [loading, setLoading] = useState(false);
   const [actionLoading, setActionLoading] = useState(false);
@@ -134,7 +135,7 @@ export const NginxManager: React.FC<NginxManagerProps> = ({ serverId }) => {
           <div className="flex items-center gap-2.5">
             <h2 className="text-xl font-bold tracking-tight text-foreground flex items-center gap-2">
               <Globe className="w-5 h-5 text-primary" />
-              Nginx Proxy & SSL Center
+              Web Server (Nginx &amp; Apache2) &amp; SSL Center
             </h2>
             <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-primary/10 text-primary border border-primary/20">
               Web Routing
@@ -176,7 +177,20 @@ export const NginxManager: React.FC<NginxManagerProps> = ({ serverId }) => {
           }`}
         >
           <Globe className="w-3.5 h-3.5" />
-          <span>Virtual Host Sites ({sites.length})</span>
+          <span>Nginx Sites ({sites.length})</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('apache')}
+          className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all select-none border cursor-pointer ${
+            activeTab === 'apache'
+              ? 'bg-rose-500/15 text-rose-400 border-rose-500/30 shadow-xs'
+              : 'text-muted-foreground hover:text-foreground hover:bg-muted/60 border-transparent'
+          }`}
+        >
+          <FileCode2 className="w-3.5 h-3.5" />
+          <span>Apache2 VirtualHosts</span>
         </button>
 
         <button
@@ -283,6 +297,11 @@ export const NginxManager: React.FC<NginxManagerProps> = ({ serverId }) => {
             ))
           )}
         </div>
+      )}
+
+      {/* Tab View 1.5: Apache2 VirtualHosts & Modules */}
+      {activeTab === 'apache' && (
+        <ApacheManager serverId={serverId} />
       )}
 
       {/* Tab View 2: SSL Certificate Expiry Watchdog & Renewal Cockpit */}

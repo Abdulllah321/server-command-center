@@ -265,7 +265,7 @@ export const ServerDetail: React.FC<ServerDetailProps> = ({
     },
     { 
       id: 'nginx', 
-      label: 'Nginx Proxy', 
+      label: 'Web Server (Nginx/Apache)', 
       icon: Globe, 
       accentColor: 'text-cyan-400', 
       accentBg: 'bg-cyan-400' 
