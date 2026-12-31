@@ -202,13 +202,25 @@ jobs:
       - name: Build Frontend
         run: npm run build
 
-      - name: Build Android Release APK
+      - name: Initialize & Build Android Release APK
         run: |
+          NDK_DIR=$(ls -d "${ANDROID_HOME}/ndk/"* 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -z "${NDK_DIR}" ]; then
+            yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018"
+            NDK_DIR="${ANDROID_HOME}/ndk/27.2.12479018"
+          fi
+          export NDK_HOME="${NDK_DIR}"
+          echo "Using NDK_HOME=${NDK_HOME}"
+
+          if [ ! -d "src-tauri/gen/android" ]; then
+            npx @tauri-apps/cli android init --ci
+          fi
+
           npx @tauri-apps/cli android build --apk --target aarch64
           mkdir -p dist-artifacts
           TAG="${{ github.event.inputs.tag_name || github.ref_name }}"
           UNSIGNED_APK="src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release-unsigned.apk"
-          if [ -z "${UNSIGNED_APK}" ] || [ ! -f "${UNSIGNED_APK}" ]; then
+          if [ ! -f "${UNSIGNED_APK}" ]; then
             UNSIGNED_APK=$(find src-tauri/gen/android/app/build/outputs/apk -name "*release*.apk" | head -n 1)
           fi
           OUT_APK="dist-artifacts/server-command-center-arm64-${TAG}.apk"
@@ -287,14 +299,40 @@ jobs:
         run: |
           TAG="${{ github.event.inputs.tag_name || github.ref_name }}"
           mkdir -p dist-artifacts
-          npx @tauri-apps/cli ios build --export-method app-store-connect --ci || \
-            npx @tauri-apps/cli ios build --ci
-          IPA_FILE=$(find src-tauri/gen/apple/build/arm64 -name "*.ipa" 2>/dev/null | head -n 1)
-          if [ -n "${IPA_FILE}" ]; then
-            cp "${IPA_FILE}" "dist-artifacts/server-command-center-ios-${TAG}.ipa"
-            cd dist-artifacts && shasum -a 256 *.ipa > checksums-ios-arm64.txt
+          if [ -n "${APPLE_TEAM_ID}" ]; then
+            npx @tauri-apps/cli ios build --export-method app-store-connect --ci || \
+              npx @tauri-apps/cli ios build --ci
+            IPA_FILE=$(find src-tauri/gen/apple/build/arm64 -name "*.ipa" 2>/dev/null | head -n 1)
+            if [ -n "${IPA_FILE}" ]; then
+              cp "${IPA_FILE}" "dist-artifacts/server-command-center-ios-${TAG}.ipa"
+            fi
           else
-            echo "::warning::No signed .ipa produced (configure Apple signing secrets to export an installable IPA)."
+            echo "::notice::APPLE_TEAM_ID not set; building unsigned .ipa for sideloading (AltStore / Sideloadly)."
+            # Build Rust iOS static library & unsigned Xcode app bundle
+            cd src-tauri/gen/apple
+            xcodebuild \
+              -project server-command-center.xcodeproj \
+              -scheme server-command-center_iOS \
+              -configuration release \
+              -sdk iphoneos \
+              -arch arm64 \
+              CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGN_IDENTITY="" \
+              DEVELOPMENT_TEAM="" \
+              SYMROOT="$(pwd)/build/unsigned" \
+              build
+            APP_BUNDLE=$(find "$(pwd)/build/unsigned" -maxdepth 3 -name "*.app" | head -n 1)
+            if [ -n "${APP_BUNDLE}" ]; then
+              mkdir -p Payload
+              cp -R "${APP_BUNDLE}" Payload/
+              zip -qr "../../../dist-artifacts/server-command-center-ios-${TAG}-unsigned.ipa" Payload
+              rm -rf Payload
+            fi
+            cd ../../..
+          fi
+          if ls dist-artifacts/*.ipa >/dev/null 2>&1; then
+            cd dist-artifacts && shasum -a 256 *.ipa > checksums-ios-arm64.txt
           fi
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
