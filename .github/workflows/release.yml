@@ -58,19 +58,19 @@ jobs:
         shell: powershell
         run: |
           New-Item -ItemType Directory -Force -Path dist-artifacts
-          
+
           # Copy NSIS installer
           $setupExe = Get-ChildItem "src-tauri/target/release/bundle/nsis/*-setup.exe" | Select-Object -First 1
           if ($setupExe) {
             Copy-Item $setupExe.FullName "dist-artifacts/"
           }
-          
+
           # Copy portable binary
           $portableExe = "src-tauri/target/release/server-command-center.exe"
           if (Test-Path $portableExe) {
             Copy-Item $portableExe "dist-artifacts/"
           }
-          
+
           # Compute hashes
           Get-FileHash -Algorithm SHA256 dist-artifacts/*.exe | Format-Table -AutoSize | Out-String | Set-Content "dist-artifacts/checksums-windows-x64.txt"
           Get-Content "dist-artifacts/checksums-windows-x64.txt"
@@ -104,8 +104,69 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+  release-macos:
+    name: Build & Release macOS (Universal DMG)
+    runs-on: macos-latest
+    continue-on-error: true
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+
+      - name: Install Rust Toolchain (Apple Silicon + Intel)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ./src-tauri
+
+      - name: Install Node Dependencies
+        run: npm ci
+
+      - name: Build Frontend Production Assets
+        run: npm run build
+
+      - name: Build Tauri macOS Bundle (DMG)
+        run: npx @tauri-apps/cli build --target universal-apple-darwin --bundles dmg --ignore-version-mismatches
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+
+      - name: Stage macOS Artifacts & Checksums
+        run: |
+          mkdir -p dist-artifacts
+          cp src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg dist-artifacts/
+          cd dist-artifacts && shasum -a 256 *.dmg > checksums-macos-universal.txt
+          cat checksums-macos-universal.txt
+
+      - name: Upload macOS Release Assets
+        uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/') || github.event.inputs.tag_name != ''
+        with:
+          tag_name: ${{ github.event.inputs.tag_name || github.ref_name }}
+          files: |
+            dist-artifacts/*.dmg
+            dist-artifacts/checksums-macos-universal.txt
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
   release-android:
-    name: Build & Release Android (ARM64)
+    name: Build & Release Android (ARM64 APK)
     runs-on: ubuntu-latest
     continue-on-error: true
 
@@ -119,7 +180,7 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Setup Android SDK
+      - name: Setup Android SDK & NDK
         uses: android-actions/setup-android@v3
         with:
           packages: 'platform-tools'
@@ -143,17 +204,111 @@ jobs:
 
       - name: Build Android Release APK
         run: |
-          npm run tauri android build -- --apk --target aarch64
+          npx @tauri-apps/cli android build --apk --target aarch64
+          mkdir -p dist-artifacts
           TAG="${{ github.event.inputs.tag_name || github.ref_name }}"
-          cp src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release-unsigned.apk "server-command-center-arm64-${TAG}.apk"
+          UNSIGNED_APK="src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release-unsigned.apk"
+          if [ -z "${UNSIGNED_APK}" ] || [ ! -f "${UNSIGNED_APK}" ]; then
+            UNSIGNED_APK=$(find src-tauri/gen/android/app/build/outputs/apk -name "*release*.apk" | head -n 1)
+          fi
+          OUT_APK="dist-artifacts/server-command-center-arm64-${TAG}.apk"
+          if [ -n "${ANDROID_KEYSTORE_BASE64}" ] && [ -n "${ANDROID_KEYSTORE_PASSWORD}" ] && [ -n "${ANDROID_KEY_ALIAS}" ]; then
+            echo "${ANDROID_KEYSTORE_BASE64}" | base64 -d > release.keystore
+            BUILD_TOOLS=$(ls -d "${ANDROID_HOME}/build-tools/"* | sort -V | tail -n 1)
+            "${BUILD_TOOLS}/zipalign" -p -f 4 "${UNSIGNED_APK}" aligned.apk
+            "${BUILD_TOOLS}/apksigner" sign \
+              --ks release.keystore \
+              --ks-pass "pass:${ANDROID_KEYSTORE_PASSWORD}" \
+              --ks-key-alias "${ANDROID_KEY_ALIAS}" \
+              --key-pass "pass:${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}" \
+              --out "${OUT_APK}" \
+              aligned.apk
+            rm -f release.keystore aligned.apk
+          else
+            echo "::warning::ANDROID_KEYSTORE_BASE64 not set; uploading unsigned APK."
+            cp "${UNSIGNED_APK}" "${OUT_APK}"
+          fi
+          cd dist-artifacts && sha256sum *.apk > checksums-android-arm64.txt
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
 
-      - name: Upload to GitHub Release
+      - name: Upload Android Release Assets
         uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/tags/') || github.event.inputs.tag_name != ''
         with:
           tag_name: ${{ github.event.inputs.tag_name || github.ref_name }}
           files: |
-            server-command-center-arm64-*.apk
+            dist-artifacts/server-command-center-arm64-*.apk
+            dist-artifacts/checksums-android-arm64.txt
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+  release-ios:
+    name: Build & Release iOS (ARM64 IPA)
+    runs-on: macos-latest
+    continue-on-error: true
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+
+      - name: Install Rust Toolchain (iOS)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ./src-tauri
+
+      - name: Install Node Dependencies
+        run: npm ci
+
+      - name: Build Frontend
+        run: npm run build
+
+      - name: Initialize iOS Project (if missing)
+        run: |
+          if [ ! -d "src-tauri/gen/apple" ]; then
+            npx @tauri-apps/cli ios init --ci
+          fi
+
+      - name: Build iOS Release IPA
+        run: |
+          TAG="${{ github.event.inputs.tag_name || github.ref_name }}"
+          mkdir -p dist-artifacts
+          npx @tauri-apps/cli ios build --export-method app-store-connect --ci || \
+            npx @tauri-apps/cli ios build --ci
+          IPA_FILE=$(find src-tauri/gen/apple/build/arm64 -name "*.ipa" 2>/dev/null | head -n 1)
+          if [ -n "${IPA_FILE}" ]; then
+            cp "${IPA_FILE}" "dist-artifacts/server-command-center-ios-${TAG}.ipa"
+            cd dist-artifacts && shasum -a 256 *.ipa > checksums-ios-arm64.txt
+          else
+            echo "::warning::No signed .ipa produced (configure Apple signing secrets to export an installable IPA)."
+          fi
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+
+      - name: Upload iOS Release Assets
+        uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/') || github.event.inputs.tag_name != ''
+        with:
+          tag_name: ${{ github.event.inputs.tag_name || github.ref_name }}
+          files: |
+            dist-artifacts/*.ipa
+            dist-artifacts/checksums-ios-arm64.txt
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

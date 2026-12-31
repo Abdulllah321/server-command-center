@@ -20,6 +20,23 @@ export const TerminalTabManager: React.FC<TerminalTabManagerProps> = ({
 }) => {
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
+  const [editingTabId, setEditingTabId] = useState<string | null>(null);
+  const [editingTitle, setEditingTitle] = useState('');
+
+  const startRename = (tab: Tab, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setEditingTabId(tab.id);
+    setEditingTitle(tab.title);
+  };
+
+  const commitRename = () => {
+    if (!editingTabId) return;
+    const clean = editingTitle.trim();
+    if (clean) {
+      setTabs((prev) => prev.map((t) => (t.id === editingTabId ? { ...t, title: clean } : t)));
+    }
+    setEditingTabId(null);
+  };
 
   const addTab = () => {
     const newId = crypto.randomUUID();
@@ -71,8 +88,29 @@ export const TerminalTabManager: React.FC<TerminalTabManagerProps> = ({
               tab.status === 'reconnecting' ? 'bg-yellow-500 animate-pulse' :
               'bg-red-500'
             }`} />
-            <TerminalSquare className="w-4 h-4" />
-            <span className="flex-1 text-sm truncate">{tab.title}</span>
+            <TerminalSquare className="w-4 h-4 shrink-0" />
+            {editingTabId === tab.id ? (
+              <input
+                autoFocus
+                value={editingTitle}
+                onChange={(e) => setEditingTitle(e.target.value)}
+                onBlur={commitRename}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') commitRename();
+                  if (e.key === 'Escape') setEditingTabId(null);
+                }}
+                onClick={(e) => e.stopPropagation()}
+                className="flex-1 w-24 text-sm bg-background border border-primary/50 rounded px-1 py-0 outline-none text-foreground"
+              />
+            ) : (
+              <span
+                onDoubleClick={(e) => startRename(tab, e)}
+                title="Double-click to rename tab"
+                className="flex-1 text-sm truncate"
+              >
+                {tab.title}
+              </span>
+            )}
             <button
               onClick={(e) => closeTab(tab.id, e)}
               className={`p-0.5 rounded-md hover:bg-muted-foreground/20 opacity-0 group-hover:opacity-100 transition-opacity ${activeTabId === tab.id ? 'opacity-100' : ''}`}

@@ -11,6 +11,39 @@ use crate::error::{CommandError, CommandResult};
 use crate::secrets::redact::redact_secrets;
 use crate::ssh::sudo::{exec_privileged_bash, resolve_sudo_context};
 
+/// Reusable Bash helper that waits for background apt/dpkg locks (e.g. unattended-upgrades,
+/// apt-daily) to clear, repairs interrupted dpkg state, and passes DPkg::Lock::Timeout.
+const APT_LOCK_HELPER: &str = r#"
+wait_for_apt_lock() {
+  local max_wait=90
+  local waited=0
+  while fuser /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/lib/apt/lists/lock /var/cache/apt/archives/lock >/dev/null 2>&1 \
+     || pgrep -x "apt-get|apt|dpkg|unattended-upgr" >/dev/null 2>&1; do
+    if [ "$waited" -eq 0 ]; then
+      echo "==> Waiting for background apt/dpkg lock to release..."
+    fi
+    if [ "$waited" -ge "$max_wait" ]; then
+      echo "==> APT lock still held after ${max_wait}s:"
+      ps -eo pid,cmd | grep -E "apt|dpkg|unattended" | grep -v grep || true
+      break
+    fi
+    sleep 3
+    waited=$((waited + 3))
+  done
+  dpkg --configure -a >/dev/null 2>&1 || true
+}
+
+apt_update_safe() {
+  wait_for_apt_lock
+  apt-get -o DPkg::Lock::Timeout=60 update -qq
+}
+
+apt_install_safe() {
+  wait_for_apt_lock
+  apt-get -o DPkg::Lock::Timeout=60 install -y -qq "$@"
+}
+"#;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MailboxInfo {
     pub email: String,
@@ -410,6 +443,7 @@ pub async fn install_mail_server(
         r#"
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
+{apt_helper}
 
 DOMAIN="{domain}"
 MAIL_HOST="{mail_host}"
@@ -422,8 +456,8 @@ ISSUE_SSL="{issue_ssl}"
 echo "==> [1/6] Installing Postfix, Dovecot, OpenDKIM & utilities..."
 debconf-set-selections <<< "postfix postfix/mailname string $MAIL_HOST"
 debconf-set-selections <<< "postfix postfix/main_mailer_type string 'Internet Site'"
-apt-get update -qq
-apt-get install -y -qq postfix dovecot-core dovecot-imapd dovecot-lmtpd opendkim opendkim-tools mailutils openssl
+apt_update_safe
+apt_install_safe postfix dovecot-core dovecot-imapd dovecot-lmtpd opendkim opendkim-tools mailutils openssl
 
 echo "==> [2/6] Setting up vmail user & Maildir storage..."
 if ! id -u vmail >/dev/null 2>&1; then
@@ -591,6 +625,7 @@ systemctl restart postfix
 
 echo "MAIL_SERVER_READY"
 "#,
+        apt_helper = APT_LOCK_HELPER,
         domain = domain,
         mail_host = mail_hostname,
         admin_email = admin_email,
@@ -602,7 +637,7 @@ echo "MAIL_SERVER_READY"
 
     let out_res = {
         let mut session = session_arc.lock().await;
-        exec_privileged_bash(&mut session, &sudo, &script, Duration::from_secs(240)).await
+        exec_privileged_bash(&mut session, &sudo, &script, Duration::from_secs(300)).await
     };
     script.zeroize();
 
@@ -1763,11 +1798,12 @@ pub async fn install_webmail(
         r#"
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
+{apt_helper}
 HOST="{host}"
 ISSUE_SSL="{ssl}"
 
-apt-get update -qq
-apt-get install -y -qq nginx php-fpm php-curl php-xml php-mbstring php-zip unzip curl
+apt_update_safe
+apt_install_safe nginx php-fpm php-curl php-xml php-mbstring php-zip unzip curl
 
 PHP_SOCK=$(ls /run/php/php*-fpm.sock 2>/dev/null | head -n1 || true)
 if [ -z "$PHP_SOCK" ]; then
@@ -1820,13 +1856,14 @@ fi
 
 echo "WEBMAIL_READY:https://$HOST"
 "#,
+        apt_helper = APT_LOCK_HELPER,
         host = clean_host,
         ssl = if issue_ssl { "1" } else { "0" },
     );
 
     let out = {
         let mut session = session_arc.lock().await;
-        exec_privileged_bash(&mut session, &sudo, &script, Duration::from_secs(180)).await
+        exec_privileged_bash(&mut session, &sudo, &script, Duration::from_secs(240)).await
     };
 
     let res = match out {
@@ -1911,8 +1948,9 @@ echo "RELAY_DISABLED"
             r#"
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
+{apt_helper}
 if ! dpkg -s libsasl2-modules >/dev/null 2>&1; then
-  apt-get update -qq && apt-get install -y -qq libsasl2-modules
+  apt_update_safe && apt_install_safe libsasl2-modules
 fi
 
 printf "%s" "{cred_b64}" | base64 -d > /etc/postfix/sasl_passwd
@@ -1930,6 +1968,7 @@ postconf -e "smtp_tls_CAfile = /etc/ssl/certs/ca-certificates.crt"
 systemctl reload postfix 2>/dev/null || systemctl restart postfix
 echo "RELAY_CONFIGURED"
 "#,
+            apt_helper = APT_LOCK_HELPER,
             cred_b64 = cred_b64,
             host = clean_host,
             port = opts.port,
@@ -1938,7 +1977,7 @@ echo "RELAY_CONFIGURED"
 
     let out = {
         let mut session = session_arc.lock().await;
-        exec_privileged_bash(&mut session, &sudo, &script, Duration::from_secs(45)).await
+        exec_privileged_bash(&mut session, &sudo, &script, Duration::from_secs(120)).await
     };
     script.zeroize();
 
@@ -2102,12 +2141,14 @@ pub async fn enable_mail_fail2ban(
         .get_or_connect(clean_server.clone(), state.db.clone(), app_handle)
         .await?;
 
-    let script = r#"
+    let script = format!(
+        r#"
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
+{apt_helper}
 if ! command -v fail2ban-client >/dev/null 2>&1; then
-  apt-get update -qq
-  apt-get install -y -qq fail2ban
+  apt_update_safe
+  apt_install_safe fail2ban
 fi
 
 mkdir -p /etc/fail2ban/jail.d
@@ -2137,11 +2178,13 @@ EOF
 systemctl enable fail2ban >/dev/null 2>&1 || true
 systemctl restart fail2ban
 echo "FAIL2BAN_MAIL_ACTIVE"
-"#;
+"#,
+        apt_helper = APT_LOCK_HELPER,
+    );
 
     let out = {
         let mut session = session_arc.lock().await;
-        exec_privileged_bash(&mut session, &sudo, script, Duration::from_secs(60)).await
+        exec_privileged_bash(&mut session, &sudo, &script, Duration::from_secs(150)).await
     };
 
     let res = match out {

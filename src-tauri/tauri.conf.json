@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Server Command Center",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "identifier": "com.falahtech.servercommandcenter",
   "build": {
     "frontendDist": "../dist",
@@ -34,7 +34,7 @@
     "category": "DeveloperTool",
     "shortDescription": "Fast, lightweight multi-server management and command center powered by Falah Tech.",
     "longDescription": "Server Command Center powered by Falah Tech (falah-tech.com) is a native desktop and mobile engineering cockpit for DevOps and system administrators to monitor server health, manage PM2 processes, trigger zero-downtime rebuild pipelines, stream logs, and access secure SSH terminals.",
-    "targets": ["nsis"],
+    "targets": ["nsis", "dmg"],
     "icon": [
       "icons/32x32.png",
       "icons/64x64.png",

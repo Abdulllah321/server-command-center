@@ -3,14 +3,15 @@
 All versioned releases, release notes, and changelogs for **Server Command Center** (Powered by [Falah Tech](https://falah-tech.com)).
 
 - **Full Consolidated Changelog**: [CHANGELOG.md](./CHANGELOG.md)
-- **Latest Release**: [v2.1.0](./v2.1.0.md) (2026-12-29)
+- **Latest Release**: [v2.2.0](./v2.2.0.md) (2026-12-31)
 - **GitHub Releases**: https://github.com/Abdulllah321/server-command-center/releases
 
 ## All Releases
 
 | Version | Date | Summary | Notes | GitHub |
 | :--- | :--- | :--- | :--- | :--- |
-| `v2.1.0` **(Latest)** | 2026-12-29 | Unified Web Server Manager (Nginx + Apache2): Manage both Nginx and Apache2 VirtualHosts side-by-side—with 1-click Apache2 VirtualHost prese... | [v2.1.0.md](./v2.1.0.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v2.1.0) |
+| `v2.2.0` **(Latest)** | 2026-12-31 | Release v2.2.0 | [v2.2.0.md](./v2.2.0.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v2.2.0) |
+| `v2.1.0` | 2026-12-29 | Unified Web Server Manager (Nginx + Apache2): Manage both Nginx and Apache2 VirtualHosts side-by-side—with 1-click Apache2 VirtualHost prese... | [v2.1.0.md](./v2.1.0.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v2.1.0) |
 | `v2.0.1` | 2026-12-29 | Zero-CMD Silent 1-Click Auto-Updater & Global Top Update Banner: Eliminates the flashing CMD window and manual Next/Next/Finish installer wi... | [v2.0.1.md](./v2.0.1.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v2.0.1) |
 | `v2.0.0` | 2026-12-29 | End-to-End Encrypted Multi-Device Sync (Laptop <-> PC <-> Mobile) & Global Disk Guard + 1-Click Server Cleaner: Merge all your servers, back... | [v2.0.0.md](./v2.0.0.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v2.0.0) |
 | `v1.9.0` | 2026-12-29 | Agency Mail Completion Pack: 1-Click SnappyMail Webmail (webmail.domain.com + HTTPS), SMTP Relay Fallback for Port 25 Bypass (Resend/Brevo/A... | [v1.9.0.md](./v1.9.0.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.9.0) |
@@ -48,18 +49,6 @@ All versioned releases, release notes, and changelogs for **Server Command Cente
 | `v1.2.3` | 2026-11-24 | Cloud sync tracking, offsite cloud replica inspection ("See Cloud"), direct cloud downloads, and duplicate upload prevention. | [v1.2.3.md](./v1.2.3.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.2.3) |
 | `v1.2.2` | 2026-11-24 | Automated database discovery and dropdown selection across PostgreSQL, MySQL/MariaDB, and Redis for ad-hoc dumps and scheduled server backup... | [v1.2.2.md](./v1.2.2.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.2.2) |
 | `v1.2.1` | 2026-11-23 | Isolated internal SPA routes from external link interceptor, ensuring internal navigation (dashboard, servers, tabs, settings) stays seamles... | [v1.2.1.md](./v1.2.1.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.2.1) |
-| `v1.2.0` | 2026-11-23 | Native OS browser routing for all external links and release assets, eliminating broken WebView navigation and suppressing useless default b... | [v1.2.0.md](./v1.2.0.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.2.0) |
-| `v1.1.9` | 2026-11-23 | Resolved file upload chunk payload deserialization conflict, ensuring seamless large file (1 GB+) streaming uploads with zero server memory ... | [v1.1.9.md](./v1.1.9.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.1.9) |
-| `v1.1.8` | 2026-11-23 | Resolved server ID argument mismatch in backup CRON schedule creation, toggle, delete, and manual run commands, with full cloud storage inte... | [v1.1.8.md](./v1.1.8.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.1.8) |
-| `v1.1.7` | 2026-11-23 | Resolved duplicate field deserialization conflict in updater engine, ensuring seamless 1-click in-app upgrades across all versions. | [v1.1.7.md](./v1.1.7.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.1.7) |
-| `v1.1.6` | 2026-11-23 | Browser-style multi-server workspace tabbing system (Edge / WPS style) with keep-alive background execution for terminals, rebuilds, and bac... | [v1.1.6.md](./v1.1.6.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.1.6) |
-| `v1.1.5` | 2026-11-20 | In-app updater argument serialization fix, cross-version payload compatibility, and S3 SigV4 base64 signer. | [v1.1.5.md](./v1.1.5.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.1.5) |
-| `v1.1.4` | 2026-11-20 | S3 Connection Engine SigV4 fix, Base64 Python runner, and built-in terminal clipboard shortcuts. | [v1.1.4.md](./v1.1.4.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.1.4) |
-| `v1.1.3` | 2026-11-20 | 1-Click In-App Seamless Updater, Documented Release Changelogs, and Developer Diagnostics cleanup. | [v1.1.3.md](./v1.1.3.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.1.3) |
-| `v1.1.2` | 2026-11-19 | High-speed chunked 1 GB+ file upload over SSH, universal S3 path-style support for Cloudflare R2 / MinIO, and 1-Click in-app updater. | [v1.1.2.md](./v1.1.2.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.1.2) |
-| `v1.1.1` | 2026-11-18 | Hotfix release for S3 backup credential validation and update tracking center. | [v1.1.1.md](./v1.1.1.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.1.1) |
-| `v1.1.0` | 2026-11-18 | Major release introducing Remote File Manager, Nginx Site Configurator, Cloud Backups, and Security Center. | [v1.1.0.md](./v1.1.0.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.1.0) |
-| `v1.0.0` | 2026-11-03 | Initial production release of Server Command Center. | [v1.0.0.md](./v1.0.0.md) | [GitHub](https://github.com/Abdulllah321/server-command-center/releases/tag/v1.0.0) |
 
 ---
 

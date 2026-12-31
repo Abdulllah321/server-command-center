@@ -78,6 +78,7 @@ export const MailServerManager: React.FC<MailServerManagerProps> = ({ serverId }
   const [loading, setLoading] = useState(true);
   const [installing, setInstalling] = useState(false);
   const [installLog, setInstallLog] = useState('');
+  const [installError, setInstallError] = useState(false);
   const [showSetupForm, setShowSetupForm] = useState(false);
   const [restarting, setRestarting] = useState(false);
   const [activeSubTab, setActiveSubTab] = useState<'mailboxes' | 'dns' | 'advanced' | 'logs'>('mailboxes');
@@ -237,6 +238,7 @@ export const MailServerManager: React.FC<MailServerManagerProps> = ({ serverId }
     }
     setInstalling(true);
     setInstallLog('');
+    setInstallError(false);
     try {
       const res = await installMailServer(serverId, {
         domain,
@@ -248,11 +250,15 @@ export const MailServerManager: React.FC<MailServerManagerProps> = ({ serverId }
       });
       setStatus(res.status);
       setInstallLog(res.log);
+      setInstallError(false);
       setShowSetupForm(false);
       setAdminPassword('');
       toast.success(res.message);
     } catch (err: any) {
-      toast.error('Mail server installation failed', { description: err?.message || String(err) });
+      const msg = err?.message || String(err);
+      setInstallLog(msg);
+      setInstallError(true);
+      toast.error('Mail server installation failed', { description: msg });
     } finally {
       setInstalling(false);
     }
@@ -692,9 +698,31 @@ export const MailServerManager: React.FC<MailServerManagerProps> = ({ serverId }
           </div>
 
           {installLog && (
-            <pre className="p-3 rounded-xl bg-black/70 border border-border text-[11px] font-mono text-emerald-300 overflow-x-auto max-h-52">
-              {installLog}
-            </pre>
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className={installError ? 'text-red-400 font-medium' : 'text-emerald-400 font-medium'}>
+                  {installError ? 'Setup Output (Failed)' : 'Setup Output'}
+                </span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-6 px-2 text-[11px] gap-1"
+                  onClick={() => handleCopy('install-log', installLog)}
+                >
+                  {copiedKey === 'install-log' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                  Copy Log
+                </Button>
+              </div>
+              <pre
+                className={cn(
+                  'p-3 rounded-xl bg-black/70 border text-[11px] font-mono overflow-x-auto max-h-56 whitespace-pre-wrap break-words',
+                  installError ? 'border-red-500/40 text-red-300' : 'border-border text-emerald-300'
+                )}
+              >
+                {installLog}
+              </pre>
+            </div>
           )}
         </div>
       )}

@@ -4,26 +4,13 @@ import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon } from '@xterm/addon-search';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import { RefreshCw, Trash2, Search, Copy, ClipboardPaste, Type, Smartphone, ShieldCheck, KeyRound, Loader2 } from 'lucide-react';
+import { RefreshCw, Trash2, Search, Copy, ClipboardPaste, CheckSquare, Type, Smartphone, Zap, ChevronUp, ChevronDown, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
 import { toast } from 'sonner';
+import { cn } from 'cn';
 import { showIpcError, formatErrorMessage } from '@/lib/error-handler';
-import {
-  elevateTerminalSudo,
-  getServerTerminalPassword,
-  saveServerSudoPassword,
-} from '@/lib/tauri-client';
 import { MobileTerminalToolbar } from './MobileTerminalToolbar';
-import { useSurfaceContextMenu } from '@/hooks/use-surface-context-menu';
 import '@xterm/xterm/css/xterm.css';
 
 interface TerminalProps {
@@ -42,6 +29,55 @@ interface TerminalStatusEvent {
   pty_id: string;
 }
 
+interface QuickSnippet {
+  label: string;
+  category: 'APT & Repair' | 'Mail Server' | 'System';
+  command: string;
+}
+
+const TERMINAL_SNIPPETS: QuickSnippet[] = [
+  {
+    label: 'Inspect APT / DPKG Locks',
+    category: 'APT & Repair',
+    command: 'sudo fuser -v /var/lib/dpkg/lock-frontend /var/lib/apt/lists/lock /var/cache/apt/archives/lock 2>&1; ps -eo pid,etime,cmd | grep -E "apt|dpkg|unattended" | grep -v grep',
+  },
+  {
+    label: 'Repair Interrupted DPKG',
+    category: 'APT & Repair',
+    command: 'sudo dpkg --configure -a && sudo apt-get -f install -y',
+  },
+  {
+    label: 'Mail Services Status',
+    category: 'Mail Server',
+    command: 'sudo systemctl status postfix dovecot opendkim --no-pager -l',
+  },
+  {
+    label: 'Mail Queue & Recent Logs',
+    category: 'Mail Server',
+    command: 'mailq && sudo tail -n 35 /var/log/mail.log',
+  },
+  {
+    label: 'Check Mail Ports (25/465/587/993)',
+    category: 'Mail Server',
+    command: 'sudo ss -tulpn | grep -E ":(25|465|587|993)\\b"',
+  },
+  {
+    label: 'Disk Usage & Large Folders',
+    category: 'System',
+    command: 'df -h && sudo du -sh /var/log /var/mail /var/cache/apt 2>/dev/null',
+  },
+  {
+    label: 'Memory & Top Processes',
+    category: 'System',
+    command: 'free -h && ps aux --sort=-%mem | head -n 12',
+  },
+  {
+    label: 'PM2 Processes',
+    category: 'System',
+    command: 'pm2 status',
+  },
+];
+
 export const Terminal: React.FC<TerminalProps> = ({ serverId, isActive = true, onStatusChange }) => {
   const terminalRef = useRef<HTMLDivElement>(null);
   const xtermRef = useRef<XTerm | null>(null);
@@ -55,71 +91,15 @@ export const Terminal: React.FC<TerminalProps> = ({ serverId, isActive = true, o
   const [fontSize, setFontSize] = useState<number>(14);
   const [searchQuery, setSearchQuery] = useState('');
   const [showSoftKeys, setShowSoftKeys] = useState(true);
-  const [elevatingSudo, setElevatingSudo] = useState(false);
-  const [sudoModalOpen, setSudoModalOpen] = useState(false);
-  const [sudoPasswordInput, setSudoPasswordInput] = useState('');
-  const [savingSudoPw, setSavingSudoPw] = useState(false);
+  const [showSnippets, setShowSnippets] = useState(false);
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    hasSelection: boolean;
+  } | null>(null);
   const contextMenuRef = useRef<HTMLDivElement>(null);
-
-  const handleSwitchToRoot = async () => {
-    if (!ptyIdRef.current) {
-      toast.error('Terminal is not connected yet');
-      return;
-    }
-    setElevatingSudo(true);
-    try {
-      const res = await elevateTerminalSudo(serverId, ptyIdRef.current);
-      if (res.already_root) {
-        toast.info('Already connected as root');
-      } else if (res.used_stored_password) {
-        toast.success('Elevating to root (sudo -i) using stored Keychain password');
-      } else {
-        toast.info('Sent sudo -i (no password stored — save a sudo password if prompted)');
-      }
-      xtermRef.current?.focus();
-    } catch (err: any) {
-      toast.error('Failed to run sudo -i', { description: err?.message || String(err) });
-    } finally {
-      setElevatingSudo(false);
-    }
-  };
-
-  const handleCopyUserPassword = async () => {
-    try {
-      const pw = await getServerTerminalPassword(serverId);
-      if (!pw) {
-        setSudoModalOpen(true);
-        toast.info('No SSH/sudo password stored yet — save one to OS Keychain');
-        return;
-      }
-      await navigator.clipboard.writeText(pw);
-      toast.success('Copied logged-in user SSH/sudo password to clipboard');
-      xtermRef.current?.focus();
-    } catch (err: any) {
-      toast.error('Failed to read password', { description: err?.message || String(err) });
-    }
-  };
-
-  const handleSaveSudoPassword = async () => {
-    if (!sudoPasswordInput.trim()) {
-      toast.error('Enter the sudo password');
-      return;
-    }
-    setSavingSudoPw(true);
-    try {
-      await saveServerSudoPassword(serverId, sudoPasswordInput.trim());
-      setSudoPasswordInput('');
-      setSudoModalOpen(false);
-      toast.success('Saved sudo password to OS Keychain');
-      if (ptyIdRef.current) {
-        await handleSwitchToRoot();
-      }
-    } catch (err: any) {
-      toast.error('Failed to save sudo password', { description: err?.message || String(err) });
-    } finally {
-      setSavingSudoPw(false);
-    }
-  };
+  const snippetsMenuRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
 
   const handleSendKey = (str: string) => {
     if (!ptyIdRef.current) return;
@@ -205,6 +185,16 @@ export const Terminal: React.FC<TerminalProps> = ({ serverId, isActive = true, o
         }
         event.preventDefault();
         return false; // Prevent xterm from sending raw \x16 character
+      }
+
+      // Handle Find: Ctrl+F / Cmd+F focuses terminal search bar
+      if (isCtrlOrMeta && (event.key === 'f' || event.key === 'F')) {
+        if (event.type === 'keydown') {
+          searchInputRef.current?.focus();
+          searchInputRef.current?.select();
+        }
+        event.preventDefault();
+        return false;
       }
 
       return true;
@@ -393,41 +383,59 @@ export const Terminal: React.FC<TerminalProps> = ({ serverId, isActive = true, o
 
   // Close custom context menu on outside click or Escape key
   useEffect(() => {
-    if (!contextMenuRef.current) return;
+    if (!contextMenu) return;
     const handleOutsideClick = (e: MouseEvent) => {
       if (contextMenuRef.current && !contextMenuRef.current.contains(e.target as Node)) {
-        // no-op; now handled by ContextMenuProvider
+        setContextMenu(null);
       }
     };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setContextMenu(null);
+    };
     window.addEventListener('mousedown', handleOutsideClick);
+    window.addEventListener('keydown', handleKeyDown);
     return () => {
       window.removeEventListener('mousedown', handleOutsideClick);
+      window.removeEventListener('keydown', handleKeyDown);
     };
-  }, []);
+  }, [contextMenu]);
 
-  // Surface-aware right-click context menu via global provider
-  const { onContextMenu: onTerminalContextMenu } = useSurfaceContextMenu(
-    'terminal',
-    {
-      onCopy: doCopy,
-      onPaste: doPaste,
-      onClear: doClear,
-      onScrollToTop: () => xtermRef.current?.scrollToTop(),
-      onScrollToBottom: () => xtermRef.current?.scrollToBottom(),
-    },
-    'Terminal',
-  );
+  // Close snippets popover on outside click or Escape key
+  useEffect(() => {
+    if (!showSnippets) return;
+    const handleOutsideClick = (e: MouseEvent) => {
+      if (snippetsMenuRef.current && !snippetsMenuRef.current.contains(e.target as Node)) {
+        setShowSnippets(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowSnippets(false);
+    };
+    window.addEventListener('mousedown', handleOutsideClick);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', handleOutsideClick);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [showSnippets]);
 
   const changeFontSize = useCallback((delta: number) => {
     setFontSize(prev => {
       const next = Math.max(8, Math.min(32, prev + delta));
       if (xtermRef.current) {
         xtermRef.current.options.fontSize = next;
-        // Trigger a fit timeout to let DOM settle
         setTimeout(() => fitAddonRef.current?.fit(), 10);
       }
       return next;
     });
+  }, []);
+
+  const resetFontSize = useCallback(() => {
+    setFontSize(14);
+    if (xtermRef.current) {
+      xtermRef.current.options.fontSize = 14;
+      setTimeout(() => fitAddonRef.current?.fit(), 10);
+    }
   }, []);
 
   const handleSearch = useCallback((e: React.FormEvent) => {
@@ -437,9 +445,31 @@ export const Terminal: React.FC<TerminalProps> = ({ serverId, isActive = true, o
     }
   }, [searchQuery]);
 
-  // Handle Resize
+  const handleSearchPrev = useCallback(() => {
+    if (searchQuery && searchAddonRef.current) {
+      searchAddonRef.current.findPrevious(searchQuery);
+    }
+  }, [searchQuery]);
+
+  const handleSearchNext = useCallback(() => {
+    if (searchQuery && searchAddonRef.current) {
+      searchAddonRef.current.findNext(searchQuery);
+    }
+  }, [searchQuery]);
+
+  const runSnippet = useCallback((snippet: QuickSnippet) => {
+    if (!ptyIdRef.current) {
+      toast.error('Terminal session is not connected');
+      return;
+    }
+    handleSendKey(`${snippet.command}\r`);
+    setShowSnippets(false);
+    toast.success(`Ran: ${snippet.label}`, { duration: 1500 });
+  }, []);
+
+  // Handle Resize (window resize + container ResizeObserver)
   useEffect(() => {
-    if (!isActive) return; // Don't try to fit hidden terminals
+    if (!isActive) return;
 
     const handleResize = () => {
       if (!fitAddonRef.current || !xtermRef.current || !ptyIdRef.current) return;
@@ -457,14 +487,18 @@ export const Terminal: React.FC<TerminalProps> = ({ serverId, isActive = true, o
     };
 
     window.addEventListener('resize', handleResize);
-    
-    // Also trigger a fit when it becomes active again
+    const observer = new ResizeObserver(() => handleResize());
+    if (terminalRef.current) {
+      observer.observe(terminalRef.current);
+    }
+
     handleResize();
 
     return () => {
       window.removeEventListener('resize', handleResize);
+      observer.disconnect();
     };
-  }, [isActive]);
+  }, [isActive, showSoftKeys]);
 
   return (
     <div className="flex flex-col w-full h-full overflow-hidden bg-[#0a0a0a]">
@@ -492,7 +526,14 @@ export const Terminal: React.FC<TerminalProps> = ({ serverId, isActive = true, o
           <Button variant="ghost" size="icon" onClick={() => changeFontSize(-1)} title="Decrease Font Size" className="h-7 w-7 text-muted-foreground hover:text-foreground">
             <Type className="h-3 w-3" />
           </Button>
-          <span className="min-w-[20px] text-center select-none">{fontSize}</span>
+          <button
+            type="button"
+            onClick={resetFontSize}
+            title="Reset Font Size (14px)"
+            className="min-w-[24px] px-1 h-6 rounded text-center select-none hover:bg-white/10 hover:text-foreground transition-colors cursor-pointer tabular-nums"
+          >
+            {fontSize}
+          </button>
           <Button variant="ghost" size="icon" onClick={() => changeFontSize(1)} title="Increase Font Size" className="h-7 w-7 text-muted-foreground hover:text-foreground">
             <Type className="h-4 w-4" />
           </Button>
@@ -509,49 +550,97 @@ export const Terminal: React.FC<TerminalProps> = ({ serverId, isActive = true, o
 
         <div className="w-px h-4 bg-white/10 mx-1" />
 
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={elevatingSudo}
-          onClick={handleSwitchToRoot}
-          title="Elevate terminal to root (sudo -i) automatically using stored Keychain password"
-          className="h-7 px-2.5 text-[11px] gap-1.5 border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 hover:text-amber-200"
-        >
-          {elevatingSudo ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ShieldCheck className="h-3.5 w-3.5" />}
-          <span>sudo -i (Root)</span>
-        </Button>
+        {/* Quick VPS & Mail Command Snippets */}
+        <div className="relative" ref={snippetsMenuRef}>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => setShowSnippets((p) => !p)}
+            title="Quick Server & Mail Commands"
+            className={cn(
+              'h-7 px-2.5 text-xs gap-1.5',
+              showSnippets ? 'text-primary bg-white/10' : 'text-muted-foreground hover:text-foreground'
+            )}
+          >
+            <Zap className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Snippets</span>
+          </Button>
 
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={handleCopyUserPassword}
-          title="Copy logged-in user's SSH / sudo password from OS Keychain (or set one)"
-          className="h-7 px-2 text-[11px] gap-1 text-muted-foreground hover:text-foreground"
-        >
-          <KeyRound className="h-3.5 w-3.5" />
-          <span className="hidden sm:inline">Copy Password</span>
-        </Button>
-
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={() => setSudoModalOpen(true)}
-          title="Save or update sudo password in OS Keychain"
-          className="h-7 px-2 text-[11px] text-muted-foreground hover:text-foreground hidden md:inline-flex"
-        >
-          Set Sudo PW
-        </Button>
+          {showSnippets && (
+            <div className="absolute left-0 top-9 z-50 w-80 max-h-96 overflow-y-auto bg-zinc-950/95 backdrop-blur-md border border-zinc-800 rounded-xl shadow-2xl p-1.5 text-xs text-zinc-200">
+              {(['APT & Repair', 'Mail Server', 'System'] as const).map((cat) => (
+                <div key={cat} className="mb-1.5 last:mb-0">
+                  <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                    {cat}
+                  </div>
+                  {TERMINAL_SNIPPETS.filter((s) => s.category === cat).map((snippet) => (
+                    <button
+                      key={snippet.label}
+                      type="button"
+                      onClick={() => runSnippet(snippet)}
+                      className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-zinc-800/90 transition-colors cursor-pointer group"
+                    >
+                      <div className="font-medium text-zinc-100 group-hover:text-white">
+                        {snippet.label}
+                      </div>
+                      <div className="text-[10px] font-mono text-zinc-500 truncate">
+                        {snippet.command}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
 
         <div className="flex-1" />
 
-        <form onSubmit={handleSearch} className="flex items-center relative">
-          <Search className="h-3.5 w-3.5 absolute left-2 text-muted-foreground" />
-          <Input 
-            value={searchQuery}
-            onChange={e => setSearchQuery(e.target.value)}
-            placeholder="Search output..." 
-            className="h-7 w-48 pl-7 text-xs bg-black/50 border-white/10"
-          />
+        <form onSubmit={handleSearch} className="flex items-center gap-1">
+          <div className="relative flex items-center">
+            <Search className="h-3.5 w-3.5 absolute left-2 text-muted-foreground pointer-events-none" />
+            <Input
+              ref={searchInputRef}
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search (Ctrl+F)..."
+              className="h-7 w-40 sm:w-48 pl-7 pr-6 text-xs bg-black/50 border-white/10"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                title="Clear search"
+                className="absolute right-1.5 text-muted-foreground hover:text-foreground cursor-pointer"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            )}
+          </div>
+          {searchQuery && (
+            <div className="flex items-center">
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                onClick={handleSearchPrev}
+                title="Previous match"
+                className="h-7 w-6 text-muted-foreground hover:text-foreground"
+              >
+                <ChevronUp className="h-3.5 w-3.5" />
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                onClick={handleSearchNext}
+                title="Next match"
+                className="h-7 w-6 text-muted-foreground hover:text-foreground"
+              >
+                <ChevronDown className="h-3.5 w-3.5" />
+              </Button>
+            </div>
+          )}
         </form>
       </div>
 
@@ -560,56 +649,112 @@ export const Terminal: React.FC<TerminalProps> = ({ serverId, isActive = true, o
         className="flex-1 w-full relative overflow-hidden" 
         ref={terminalRef}
         onClick={() => xtermRef.current?.focus()}
-        onContextMenu={onTerminalContextMenu}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          if (!xtermRef.current) return;
+          setContextMenu({
+            x: e.clientX,
+            y: e.clientY,
+            hasSelection: xtermRef.current.hasSelection(),
+          });
+        }}
       />
 
+      {/* Sleek Custom Terminal Context Menu */}
+      {contextMenu && (
+        <div
+          ref={contextMenuRef}
+          className="fixed z-50 min-w-[170px] bg-zinc-950/95 backdrop-blur-md border border-zinc-800 rounded-lg shadow-2xl p-1 text-xs text-zinc-200 animate-in fade-in zoom-in-95 duration-100"
+          style={{
+            top: Math.min(contextMenu.y, window.innerHeight - 170),
+            left: Math.min(contextMenu.x, window.innerWidth - 190),
+          }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            disabled={!contextMenu.hasSelection}
+            onClick={() => {
+              const selection = xtermRef.current?.getSelection();
+              if (selection) {
+                navigator.clipboard.writeText(selection);
+                toast.success('Copied to clipboard', { duration: 1500 });
+              }
+              setContextMenu(null);
+              xtermRef.current?.focus();
+            }}
+            className={cn(
+              "w-full flex items-center justify-between px-2.5 py-1.5 rounded text-left transition-colors",
+              contextMenu.hasSelection
+                ? "hover:bg-zinc-800 text-zinc-100 cursor-pointer"
+                : "text-zinc-500 cursor-not-allowed opacity-50"
+            )}
+          >
+            <div className="flex items-center gap-2">
+              <Copy className="w-3.5 h-3.5" />
+              <span>Copy</span>
+            </div>
+            <kbd className="text-[10px] font-mono text-zinc-400">Ctrl+C</kbd>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              navigator.clipboard.readText().then((text) => {
+                if (text && xtermRef.current) {
+                  xtermRef.current.paste(text);
+                }
+              }).catch(() => {});
+              setContextMenu(null);
+              xtermRef.current?.focus();
+            }}
+            className="w-full flex items-center justify-between px-2.5 py-1.5 rounded text-left hover:bg-zinc-800 text-zinc-100 cursor-pointer transition-colors"
+          >
+            <div className="flex items-center gap-2">
+              <ClipboardPaste className="w-3.5 h-3.5" />
+              <span>Paste</span>
+            </div>
+            <kbd className="text-[10px] font-mono text-zinc-400">Ctrl+V</kbd>
+          </button>
+
+          <div className="h-px bg-zinc-800 my-1" />
+
+          <button
+            type="button"
+            onClick={() => {
+              xtermRef.current?.selectAll();
+              setContextMenu(null);
+            }}
+            className="w-full flex items-center justify-between px-2.5 py-1.5 rounded text-left hover:bg-zinc-800 text-zinc-100 cursor-pointer transition-colors"
+          >
+            <div className="flex items-center gap-2">
+              <CheckSquare className="w-3.5 h-3.5" />
+              <span>Select All</span>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              doClear();
+              setContextMenu(null);
+              xtermRef.current?.focus();
+            }}
+            className="w-full flex items-center justify-between px-2.5 py-1.5 rounded text-left hover:bg-zinc-800 text-zinc-100 cursor-pointer transition-colors"
+          >
+            <div className="flex items-center gap-2">
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Clear Terminal</span>
+            </div>
+            <kbd className="text-[10px] font-mono text-zinc-400">Ctrl+L</kbd>
+          </button>
+        </div>
+      )}
 
       {/* Mobile/Touch Terminal Auxiliary Soft-Keys Bar */}
       {showSoftKeys && (
         <MobileTerminalToolbar onSendKey={handleSendKey} />
       )}
-
-      {/* Set / Update Sudo Password Modal */}
-      <Dialog open={sudoModalOpen} onOpenChange={setSudoModalOpen}>
-        <DialogContent className="sm:max-w-md bg-card border-border text-foreground">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2 text-base">
-              <KeyRound className="w-4 h-4 text-amber-400" />
-              Save Server Sudo Password
-            </DialogTitle>
-            <DialogDescription className="text-xs text-muted-foreground">
-              If you connect via SSH key (no SSH password), save your deploy user&apos;s sudo password once in OS Keychain so <code>sudo -i (Root)</code> works in 1 click.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-2 text-xs">
-            <label className="font-medium text-foreground">Sudo Password</label>
-            <Input
-              type="password"
-              value={sudoPasswordInput}
-              onChange={(e) => setSudoPasswordInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') handleSaveSudoPassword();
-              }}
-              placeholder="Enter sudo password for this server..."
-              className="h-8 text-xs font-mono bg-background"
-            />
-          </div>
-          <DialogFooter>
-            <Button variant="outline" size="sm" onClick={() => setSudoModalOpen(false)}>
-              Cancel
-            </Button>
-            <Button
-              size="sm"
-              disabled={savingSudoPw || !sudoPasswordInput.trim()}
-              onClick={handleSaveSudoPassword}
-              className="bg-amber-600 hover:bg-amber-500 text-white gap-1.5"
-            >
-              {savingSudoPw && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-              Save &amp; Switch to Root
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
     </div>
   );
 };
